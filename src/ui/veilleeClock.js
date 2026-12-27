@@ -13,11 +13,17 @@ export class VeilleeClock {
   reset() {
     this.sim = this.game.sim;
     this.seenSession = null;
-    this.targetTick = null;
+    this.cancel();
   }
 
   cancel() {
     this.targetTick = null;
+    this.stoppedForSession = null;
+  }
+
+  stoppedAtMeeting() {
+    return this.sim === this.game.sim && !!this.stoppedForSession
+      && this.sim.veillee?.session === this.stoppedForSession;
   }
 
   current() {
@@ -32,6 +38,7 @@ export class VeilleeClock {
     if (state.session) {
       this.seenSession = state.session.id;
       this.game.setSpeed(0);
+      this.stoppedForSession = state.session;
       this.game.ui?.m6Panels?.openVeillee?.();
       return true;
     }
@@ -74,7 +81,10 @@ export class VeilleeClock {
     const automatic = unseen && session.autoOpen !== false && this.game.options?.veilleePause !== false;
     if (reached || automatic) {
       this.game.setSpeed(session ? 0 : this.game.previousSpeed);
-      if (session) this.game.ui?.m6Panels?.openVeillee?.();
+      if (session) {
+        this.stoppedForSession = session;
+        this.game.ui?.m6Panels?.openVeillee?.();
+      }
       return true;
     }
     return false;

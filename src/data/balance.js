@@ -396,6 +396,7 @@ export const CULTIVATION = Object.freeze({
 export const CAMERA = Object.freeze({
   MIN_ZOOM: 0.5,
   MAX_ZOOM: 3,
+  OBSERVER_ZOOM: 5.5,
   SMOOTHING: 14,
   PAN_SPEED: 24,
   SURFACE_SCREEN_RATIO: 0.1,

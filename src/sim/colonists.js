@@ -169,7 +169,7 @@ function dormitory(sim, colonist) {
   return best;
 }
 
-function infirmary(sim) {
+export function infirmary(sim) {
   return sim.excavations.find((excavation) => excavation.roomType === 'infirmary' && usableRoom(excavation)
     && excavation.powered && !excavation.powerShed) ?? null;
 }

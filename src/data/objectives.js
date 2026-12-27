@@ -75,3 +75,15 @@ export const OBJECTIVE_DEFS = Object.freeze([
 export function objectiveDefinition(id) {
   return OBJECTIVE_DEFS.find((definition) => definition.id === id) ?? null;
 }
+
+// A chosen chapter changes order only. These are the same goals and rewards
+// as the original guide. Complete the water chain before taking a detour.
+export const GUIDE_FIRST = Object.freeze(['digRoom', 'findWater', 'filterWater']);
+export const CHAPTERS = Object.freeze({
+  spring: Object.freeze([...GUIDE_FIRST, 'waterReserve']),
+  harvest: Object.freeze(['growFood', 'insects', 'foodReserve', 'storeFood', 'buildCanteen']),
+  shelter: Object.freeze(['addSupport', 'lineRoom', 'waterproofRoom', 'ventilate', 'repairRoom', 'storage', 'fiveFinds']),
+  hearth: Object.freeze(['fitDorm', 'buildCommons', 'buildSchool', 'buildInfirmary', 'heatRoom', 'signLaw', 'evenings', 'work12']),
+  craft: Object.freeze(['buildWorkshop', 'lab', 'completeResearch', 'workshopMethods', 'filterWeaving', 'archive', 'storePower']),
+  horizon: Object.freeze(['firstExpedition', 'threeExpeditions', 'buildAntenna', 'contactNeighbors', 'radio', 'prepareExodus', 'kit']),
+});

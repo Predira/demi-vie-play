@@ -3,8 +3,10 @@ import { VEILLEE, VEILLEE_INSCRIPTIONS } from '../data/veillee.js';
 import { M5 } from '../data/m5.js';
 import { LEFT_OUTSIDE_ITEMS } from '../data/leftOutside.js';
 import { tr } from '../data/strings.fr.js';
+import { outsideTiming } from '../sim/leftOutside.js';
 import { demieDates } from '../sim/demies.js';
 import { nextVeilleePageTick, veilleeSubjects } from '../sim/veillee.js';
+import { outsideLastDeparture } from './leftOutside.js';
 import { lockerMood } from './lockerModels.js';
 import { dilemmaPanel } from './m5Panels.js';
 import { formatJournalEntry } from './journal.js';
@@ -59,18 +61,31 @@ function nextGatheringText(sim) {
   return Number.isFinite(tick) ? tr('veilleeNext', { date: tr('date', calendarDate(tick)) }) : '';
 }
 
-export function veilleeButtonHelp(sim) {
+// At the gathering, nextTick already points to tomorrow's page. Do not
+// make the player miss a rescue by advancing straight from the carved wall.
+export function lastDepartures(sim) {
+  const next = nextVeilleePageTick(sim);
+  if (!Number.isFinite(next)) return [];
+  const calls = [];
+  for (const item of sim.leftOutside?.items ?? []) {
+    const { fetchable, lastTick } = outsideTiming(sim, item);
+    if (!fetchable || lastTick >= next) continue;
+    const definition = LEFT_OUTSIDE_ITEMS.find(d => d.id === item.id);
+    if (!definition) continue;
+    calls.push(`${tr(definition.titleKey)} · ${outsideLastDeparture(lastTick)}`);
+  }
+  return calls;
+}
+
+export function veilleeButtonHelp(sim, calls = lastDepartures(sim)) {
   if (!sim.veillee) return '';
   const session = sim.veillee.session;
   const text = session
     ? `${tr('veilleeReminder')} ${tr('veilleeDay', { day: session.day })}`
     : `${tr('veilleeUntilHelp')} ${nextGatheringText(sim)}`;
-  const outsideAvailable = sim.tick < M5.PROTECTED_TICKS && (sim.leftOutside?.items ?? []).some(item => {
-    const definition = LEFT_OUTSIDE_ITEMS.find(candidate => candidate.id === item.id);
-    const duration = Math.round((definition?.durationHours ?? Infinity)
-      * (sim.m5?.calendar?.durationFactor ?? 1) * TIME.TICKS_PER_HOUR);
-    return item.status === 'available' && sim.tick + duration < item.deadlineTick;
-  });
+  if (calls.length) return [text, tr('veilleeLastChance'), ...calls].join('\n');
+  const outsideAvailable = sim.tick < M5.PROTECTED_TICKS
+    && (sim.leftOutside?.items ?? []).some(item => outsideTiming(sim, item).fetchable);
   return outsideAvailable ? `${text} ${tr('veilleeOutsideReminder')}` : text;
 }
 
@@ -83,6 +98,7 @@ export function veilleeNotebookPanel(sim) {
   const state = sim.veillee;
   if (!state) return '';
   const session = state.session;
+  const calls = lastDepartures(sim);
   const subjects = veilleeSubjects(sim);
   const agenda = subjects.map(subject => `<article class="veillee-subject" data-veillee-subject="${subject.id}">${dilemmaPanel(subject.pending, sim, { embedded: true })
     .replaceAll('data-m5-action="dilemmaChoice"', `data-m6-action="veilleeChoice" data-dilemma-id="${subject.id}"`)}</article>`).join('');
@@ -96,7 +112,10 @@ export function veilleeNotebookPanel(sim) {
       : `<button type="button" class="wide primary" data-m6-action="veilleeEngrave">${escapeHtml(tr('veilleeEngrave'))}</button>`;
   return `<section id="m6-notebook" class="m6-notebook veillee-notebook" aria-label="${escapeHtml(tr('veilleeTitle'))}">
     <div class="m6-panel-heading"><div><span class="eyebrow">${escapeHtml(tr('m6NotebookElder'))}</span><h2 tabindex="-1" data-veillee-heading>${escapeHtml(tr('veilleeTitle'))}</h2></div><button type="button" class="icon-button" data-m6-action="toggleNotebook" aria-label="${escapeHtml(tr('m6HideNotebook'))}">×</button></div>
-    <p class="m6-elder-voice">${escapeHtml(tr('veilleeIntro'))}</p>
+    ${calls.length ? `<button type="button" class="wide veillee-last-call" data-m6-action="outsidePage">
+      <strong>${escapeHtml(tr('veilleeLastChance'))}</strong>
+      ${calls.map(line => `<span>${escapeHtml(line)}</span>`).join('')}
+    </button>` : `<p class="m6-elder-voice">${escapeHtml(tr('veilleeIntro'))}</p>`}
     ${session ? `<p class="veillee-date">${escapeHtml(tr('veilleeDay', { day: session.day }))}</p><h3>${escapeHtml(tr('veilleeToday'))}</h3><ol class="veillee-day-lines">${lines.map(line => `<li>${escapeHtml(line)}</li>`).join('')}</ol>
       <h3>${escapeHtml(tr('veilleeVoice'))}</h3>${voice ? `<blockquote class="veillee-voice"><p>${escapeHtml(lockerMood(voice.cause))}</p><cite>${escapeHtml(voice.name)}</cite></blockquote>` : `<p class="muted">${escapeHtml(tr('veilleeNoVoice'))}</p>`}
       <h3>${escapeHtml(tr('veilleeAgenda'))}</h3>${agenda || `<p class="muted">${escapeHtml(tr('veilleeNoSubject'))}</p>`}` : `<p class="muted">${escapeHtml(tr('veilleeWaiting'))}</p>`}

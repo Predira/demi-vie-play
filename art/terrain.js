@@ -24,13 +24,13 @@ const materialName = value => typeof value==='number' ? (MATERIAL_IDS[value]??'l
 const enumName = (value,list) => typeof value==='number' ? (list[value]??'none') : (list.includes(value)?value:'none');
 function h2(x,y,seed=0) { return hash(Math.imul(x|0,374761393)^Math.imul(y|0,668265263)^seed,17); }
 
-function surface(w,h) {
+function surface(w,h,readback=false) {
   let canvas;
   if(typeof OffscreenCanvas==='function') canvas=new OffscreenCanvas(w,h);
   else if(typeof document!=='undefined'&&typeof document.createElement==='function') {
     canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
   }
-  return canvas&&canvas.getContext('2d') ? canvas : null;
+  return canvas&&canvas.getContext('2d',readback?{willReadFrequently:true}:undefined) ? canvas : null;
 }
 
 function remember(cache,key,value,limit) {
@@ -217,7 +217,9 @@ export function* strataTextureSteps(cellPx,seed=1) {
   const pixels=Math.max(16,Math.ceil(cell*TILE_CELLS));
   const tiles={},fogTiles={};
   for(const material of names)for(const fog of [false,true]) {
-    const size=fog?32:pixels,canvas=surface(size,size);
+    // The chunk painter samples these exact texels via getImageData. Use a
+    // CPU backing here and for the chunk bake. The display stays GPU eligible.
+    const size=fog?32:pixels,canvas=surface(size,size,true);
     if(canvas)yield* paintTile(canvas.getContext('2d'),material,size,salt,fog);
     const tile=canvas??Object.freeze({width:size,height:size,material,seed:salt,fog});
     if(!canvas)fallbackTiles.add(tile);

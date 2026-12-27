@@ -1,4 +1,5 @@
 import {hash} from './palette.js';
+import { brokenLine, dustLight, distantPlant } from './horizon.js';
 import {line, poly, ellipse, halo, gradient} from './primitives.js';
 import {drawRoomProps, drawLadder, drawLamp} from './props.js';
 import {drawColonist} from './colonist.js';
@@ -43,7 +44,30 @@ export function drawLogo(c,x,y,size) {
 
 function skyline(c,H) {
   const ground=H*.405;
-  c.fillStyle=gradient(c,0,0,0,ground,'#171a20','#695347');c.fillRect(0,0,1600,ground+30);
+  const sky=c.createLinearGradient(0,0,0,ground);
+  sky.addColorStop(0,'#1b2431');sky.addColorStop(.38,'#59454c');
+  sky.addColorStop(.72,'#b87854');sky.addColorStop(1,'#e5a564');
+  c.fillStyle=sky;c.fillRect(0,0,1600,ground+30);
+  dustLight(c,1145,ground*.445,ground*.151,0,329);
+  // Distant ridge with its own horizon, beyond the old factory.
+  for(let n=0;n<2;n++){
+    c.beginPath();c.moveTo(0,ground);
+    for(let i=0;i<130;i++){
+      const x=i*13;
+      const y=ground-112+29*n+17*Math.sin(x*.006+n)+7*Math.cos(x*.023+n)+hash(i,55)*8;
+      c.lineTo(x,y);
+    }
+    c.lineTo(1600,ground);c.closePath();
+    c.fillStyle=n?'#86544878':'#90595066';c.fill();
+  }
+  distantPlant(c,826,ground-35,135);
+  for(let i=0;i<90;i++) {
+    const x=i*18+hash(i,50)*5, w=6+hash(i,32)*17;
+    const h=35+hash(i,25)*78;
+    c.fillStyle=i%3?'#7651507d':'#6947496d';
+    c.fillRect(x,ground-h,w,h);
+    if(i%4===0)line(c,[x+w*.6,ground-h+2,x+w*.55,ground-h-11],'#7a5351',1.8);
+  }
   // Low, broad cloud strata leave the central title in quiet air.
   for(let i=0;i<7;i++){
     const yy=ground*(.12+i*.11);
@@ -52,26 +76,36 @@ function skyline(c,H) {
   for(let layer=0;layer<3;layer++){
     const base=ground-22+layer*9;
     for(let i=0;i<23;i++){
-      const x=i*78-20+hash(i,5)*23,bw=35+hash(i,6)*62;
+      const x=i*78-20+hash(i,5)*23+(layer-1)*31,bw=35+hash(i,6)*62;
       const centerQuiet=x>480&&x<1120?.52:1;
-      const height=(28+hash(i,9)*100)*(layer===0?.75:1)*centerQuiet;
+      const height=(25+hash(i,9+layer*31)*109)*(layer===0?1.14:layer===1?.79:.60)*centerQuiet;
       const top=base-height;
-      const color=['#574a43','#3e3935','#282b2a'][layer];
+      const color=['#705153','#473c3e','#26262a'][layer];
       const forms=[
         [x,base,x,top+8,x+bw*.18,top+9,x+bw*.20,top-3,x+bw*.43,top+9,x+bw*.61,top+3,x+bw*.64,top+20,x+bw,top+17,x+bw,base],
         [x,base,x,top+height*.48,x+bw*.33,top+height*.39,x+bw*.33,top,x+bw*.54,top+3,x+bw*.54,top+height*.44,x+bw,top+height*.6,x+bw,base],
         [x,base,x+3,top+12,x+bw*.13,top+2,x+bw*.66,top+2,x+bw*.7,top+20,x+bw,top+27,x+bw,base],
       ];
       poly(c,forms[(i+layer)%3],color,null);
+      if(layer===1){
+        line(c,[x+1,top+15,x+1,base],'#f4af6c40',1.5);
+        for(let r=1;r<height/12-2;r++)for(let col=0;col<bw/9-1;col++){
+          if(hash(i+col,r+11)>.35&&(i+layer)%3!==1){
+            c.fillStyle=hash(i+col,r)> .87?'#e7925544':'#28242a9b';
+            c.fillRect(x+4+col*8,top+19+r*10,3.8,5.8);
+          }
+        }
+      }
       if(layer===2){
         if(i%3===0)line(c,[x+bw*.45,top+14,x+bw*.5,top-20,x+bw*.63,top-28],'#343531',2);
-        for(let r=0;r<3;r++)for(let col=0;col<3;col++){
+        for(let r=0;r<3&&top+38+r*19<base;r++)for(let col=0;col<3;col++){
           if((i+layer)%3!==1){c.fillStyle='#191e20';c.fillRect(x+9+col*12,top+29+r*19,5,9);}
         }
-        line(c,[x+bw*.8,top+28,x+bw*.62,top+49,x+bw*.74,top+65],'#171e20',2);
+        if(height>67)line(c,[x+bw*.8,top+28,x+bw*.62,top+49,x+bw*.74,top+65],'#171e20',2);
       }
     }
   }
+  brokenLine(c,1350,ground-3,242);
   c.fillStyle=gradient(c,0,ground-35,0,40,'#9a7d5e00','#9a7d5e25');c.fillRect(0,ground-35,1600,40);
   return ground;
 }

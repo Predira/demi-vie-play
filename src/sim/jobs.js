@@ -130,8 +130,8 @@ export function queueCoating(sim, excavation, coating) {
   return { ok: true, job: makeJob(sim, 'coating', excavation.id, { coating, ...(cost ? { cost, paid: false } : {}) }) };
 }
 
-export function queueSupport(sim, excavation, x, material = 'wood') {
-  const definition = SUPPORT_PROPS[material];
+export function supportPlacement(sim, excavation, x, material = 'wood') {
+  const definition = typeof material === 'string' && Object.hasOwn(SUPPORT_PROPS,material) && SUPPORT_PROPS[material];
   if (!excavation || !definition || !Number.isInteger(x) || x < excavation.x || x >= excavation.x + excavation.w || excavation.state === 'collapsed') {
     return { ok: false, error: 'invalidPlacement' };
   }
@@ -139,6 +139,13 @@ export function queueSupport(sim, excavation, x, material = 'wood') {
   if (occupied !== undefined && !supportReplaceable(occupied)) return { ok: false, error: 'supportOccupied' };
   const existing = sim.jobs.find((job) => job.type === 'support' && job.excavationId === excavation.id && job.x === x && job.status !== 'done');
   if (existing) return { ok: false, error: 'supportPending' };
+  return { ok:true };
+}
+
+export function queueSupport(sim, excavation, x, material = 'wood') {
+  const allowed = supportPlacement(sim, excavation, x, material);
+  if (!allowed.ok) return allowed;
+  const definition = SUPPORT_PROPS[material];
   if (!hasResources(sim, definition.cost)) return { ok: false, error: 'noResources' };
   return { ok: true, job: makeJob(sim, 'support', excavation.id, { x, material, cost: { ...definition.cost }, paid: false }) };
 }

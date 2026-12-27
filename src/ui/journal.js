@@ -1,4 +1,6 @@
+import { groupWaterWarnings } from '../sim/v2Reserves.js';
 import { TIME } from '../data/balance.js';
+import { excavationOccupants } from '../sim/networks.js';
 import { POI_TEXT } from '../data/poiText.js';
 import { RADIO_TEXT } from '../data/radioText.js';
 import { WEATHER } from '../data/surface.js';
@@ -185,6 +187,28 @@ function prepareWeather(entry, params, story) {
 }
 
 export function formatJournalEntry(entry, excavations = [], options = {}) {
+  // A red can be kept for returning traffic. A live banner should distinguish
+  // an empty but dangerous passage from a person currently inside it.
+  if ((options.live || options.history) && entry.code === 'alertFloodRed' && entry.params?.excavationId !== null
+      && options.sim?.world && options.sim?.excavation) {
+    const id = entry.params?.excavationId ?? entry.params?.id;
+    const target = options.sim.excavation(id);
+    if (target) {
+      const room = excavationDisplayName(excavations,target);
+      if (options.history) return tr('surveyFloodHistory',{room});
+      const people = excavationOccupants(options.sim,id);
+      const n = people.length;
+      const name = people[0]?.name;
+      return tr(n === 0 ? 'surveyEmptyFlood' : n === 1 && name ? 'surveySingleFlood' : 'surveyGroupFlood',
+        {room,name,n});
+    }
+  }
+  if ((entry.code === 'alertColdYellow' || entry.code === 'alertColdRed') && entry.params?.colonistId != null
+      && entry.params.excavationId == null && Number.isFinite(entry.params.temperature)) {
+    return tr(entry.code === 'alertColdYellow' ? 'alertExposureYellow' : 'alertExposureRed', {
+      id: entry.params.id, temperature: formatNumber(Math.round(entry.params.temperature * 10) / 10),
+    });
+  }
   if (entry.code === 'veilleeInscription') {
     return tr('veilleeInscription', { day: entry.params?.day, words: tr(entry.params?.key) });
   }
@@ -282,7 +306,7 @@ export class Journal {
     this.root.append(title);
     const list = document.createElement('div');
     list.className = 'journal-list';
-    for (const entry of entries.slice(-7).reverse()) {
+    for (const entry of groupWaterWarnings(entries).slice(-7).reverse()) {
       const button = document.createElement(entry.level === 'demie' ? 'div' : 'button');
       if (entry.level !== 'demie') button.type = 'button';
       button.className = `journal-entry ${entry.level}`;
@@ -291,7 +315,8 @@ export class Journal {
       const time = document.createElement('time');
       time.textContent = entryTime(entry.tick);
       const message = document.createElement('span');
-      message.textContent = formatJournalEntry(entry, this.game.sim.excavations, { sim: this.game.sim });
+      const prefix = entry.waterWarningCount > 1 ? tr('v2WaterWarnings', { count: entry.waterWarningCount }) + ' · ' : '';
+      message.textContent = prefix + formatJournalEntry(entry, this.game.sim.excavations, { sim: this.game.sim, history:true });
       button.append(time, message);
       list.append(button);
     }

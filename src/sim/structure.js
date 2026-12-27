@@ -313,7 +313,9 @@ export function estimateGeologistRisk(sim, ratio, material) {
     skill,
     estimate,
     min: Math.max(0, estimate - uncertainty),
-    max: Math.min(200, estimate + uncertainty),
+    // Load in hundredths of the failure threshold, not a probability.
+    // A very wide span can carry well over twice its allowable load.
+    max: estimate + uncertainty,
     expert,
     material,
   };
@@ -545,7 +547,7 @@ function reshapedBy(sim, prospect, written) {
 // cell and the list of excavations restored exactly. The world revision
 // does not change here, so the reshaped shapes are read again from the cells
 // (see forgetShapes), before and after.
-function withProspectDug(sim, prospect, { written, reshaped, absorbed }, read) {
+function withProspectDug(sim, prospect, { written, reshaped, absorbed, replacing }, read) {
   const excavations = sim.excavations;
   const saved = written.map((index) => [sim.world.states[index], sim.world.materials[index], sim.world.cellExcavation[index]]);
   for (const index of written) {
@@ -553,7 +555,9 @@ function withProspectDug(sim, prospect, { written, reshaped, absorbed }, read) {
     sim.world.materials[index] = MATERIAL.AIR;
     sim.world.cellExcavation[index] = prospect.id;
   }
-  sim.excavations = [...excavations.filter((other) => !absorbed.includes(other)), prospect];
+  // When forecasting the completion of a dig in progress, replace the
+  // unfinished shape. The same id must never count as two neighbours.
+  sim.excavations = [...excavations.filter((other) => other !== replacing && !absorbed.includes(other)), prospect];
   forgetShapes(sim, reshaped);
   try {
     return read();
@@ -642,14 +646,16 @@ export function evaluateProspect(sim, order, options = {}) {
     }
   }
   prospect.claimedVoid = [...voids].sort((a, b) => a - b);
-  const dig = { written, reshaped: reshapedBy(sim, prospect, written), absorbed };
+  const dig = { written, reshaped: reshapedBy(sim, prospect, written), absorbed, replacing: options.complete && existing };
   // Its own reading goes through the shapes of the cavities around it: an
   // order that reshapes one, or takes a tunnel over, is read with it dug in
   // place. It also changes what is read through those shapes (walls, merges,
   // the cavities joined to them), which prospectReach does not follow: every
   // neighbour is read again then.
   const inPlace = dig.reshaped.length > 0 || absorbed.length > 0;
-  const stress = inPlace ? withProspectDug(sim, prospect, dig, () => evaluateExcavation(sim, prospect))
+  // The drawing tool can also project a site already in the build queue.
+  // Its unfinished walls must not count alongside its finished shape.
+  const stress = inPlace || options.complete ? withProspectDug(sim, prospect, dig, () => evaluateExcavation(sim, prospect))
     : evaluateExcavation(sim, prospect);
   // neighbors: false skips the neighbours, 'all' re-evaluates every one of
   // them instead of the exact reach (the reference for tests).
@@ -657,6 +663,7 @@ export function evaluateProspect(sim, order, options = {}) {
     : neighborProspectRisk(sim, prospect, dig, options.neighbors === 'all' || inPlace);
   return {
     ...stress,
+    ...(options.complete && valid.trimmed ? { trimmed: valid.trimmed } : {}),
     geologist: estimateGeologistRisk(sim, stress.ratio, stress.material),
     ...(neighborRisk.length > 0 ? { neighborRisk } : {}),
     ok: true,

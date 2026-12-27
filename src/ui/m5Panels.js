@@ -301,7 +301,7 @@ export class M5Panels {
       return;
     }
     const season = this.controls.querySelector('[data-m5-season]');
-    if (season) season.textContent = `${tr(this.sim.m5.calendar.labelKey)} · ${tr('date', calendarDate(this.sim.tick))}`;
+    if (season) season.textContent = tr(this.sim.m5.calendar.labelKey);
     const seasonIcon = this.controls.querySelector('[data-m5-season-icon]');
     if (seasonIcon) seasonIcon.dataset.m5Icon = this.sim.m5.calendar.season;
     paintM5Illustrations(this.controls, this.sim);

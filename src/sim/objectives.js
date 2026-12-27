@@ -1,5 +1,5 @@
 import { HEAT, TIME } from '../data/balance.js';
-import { NOTEBOOK, OBJECTIVE_DEFS, objectiveDefinition } from '../data/objectives.js';
+import { NOTEBOOK, OBJECTIVE_DEFS, objectiveDefinition, CHAPTERS, GUIDE_FIRST } from '../data/objectives.js';
 import { EXODUS } from '../data/surface.js';
 import { addToStock, createStock, reserveStock, resourceTotals } from './resources.js';
 import { hasAquiferAccess } from './water.js';
@@ -146,6 +146,50 @@ function completeObjective(sim, definition, index, position) {
   }, focus);
 }
 
+function chapterFor(id) {
+  return Object.keys(CHAPTERS).find(key => CHAPTERS[key].includes(id));
+}
+
+function available(state) {
+  return GUIDE_FIRST.every(id => state.completedIds.includes(id));
+}
+
+// Rotate from the selected goal, then go back to the elder's path once this
+// chapter is complete. A save only needs a single id, never a copy of the list.
+function chapterOrder(state) {
+  const page = CHAPTERS[chapterFor(state.priority)];
+  if (!page) return [];
+  const start = page.indexOf(state.priority);
+  return [...page.slice(start), ...page.slice(0, start)].filter(id => !state.completedIds.includes(id));
+}
+
+export function followChapter(sim, id) {
+  const state = notebook(sim);
+  if (!state || sim.m6.balanceProfile === 'baseline' || !available(state)
+      || (id !== null && (!chapterFor(id) || state.completedIds.includes(id)))) {
+    return { ok:false, error:'chapterInvalid' };
+  }
+  if (id === null) delete state.priority;
+  else state.priority = id;
+  return { ok:true };
+}
+
+// Inspecting other pages must never claim a reward, even for an existing room.
+export function chapterBook(sim) {
+  const state = notebook(sim);
+  const items = OBJECTIVE_DEFS.map(definition => {
+    const { id } = definition;
+    const completed = state.completedIds.includes(id);
+    return { ...definition, completed, ready: !completed && Boolean(achievement(sim, definition)) };
+  });
+  const active = state.priority ?? items.find(item => !item.completed)?.id;
+  return {
+    items, active, chapter: chapterFor(active), chosen: Boolean(state.priority),
+    unlocked: sim.m6.balanceProfile !== 'baseline' && available(state),
+    done: state.completedIds.length, total: items.length,
+  };
+}
+
 function resetSuggestion(state) {
   state.suggestionObjectiveId = null;
   state.lastSuggestionTick = null;
@@ -202,6 +246,8 @@ export function initializeObjectives(sim) {
   const state = notebook(sim);
   const completed = Array.isArray(state.completedIds) ? state.completedIds : [];
   state.completedIds = [...new Set(completed.filter((id) => objectiveDefinition(id)))];
+  if (Object.hasOwn(state, 'priority') && (!available(state) || !chapterFor(state.priority)
+    || state.completedIds.includes(state.priority))) delete state.priority;
   state.lastOrderTick = Number.isFinite(state.lastOrderTick) ? state.lastOrderTick : sim.tick;
   state.speed = Number.isFinite(state.speed) ? state.speed : 1;
   state.idleSince = Number.isFinite(state.idleSince) ? state.idleSince : null;
@@ -212,11 +258,21 @@ export function initializeObjectives(sim) {
 
 export function updateObjectives(sim) {
   const state = initializeObjectives(sim);
-  const index = OBJECTIVE_DEFS.findIndex((definition) => !state.completedIds.includes(definition.id));
+  const index = state.priority
+    ? OBJECTIVE_DEFS.findIndex(definition => definition.id === state.priority)
+    : OBJECTIVE_DEFS.findIndex(definition => !state.completedIds.includes(definition.id));
   if (index >= 0) {
     const definition = OBJECTIVE_DEFS[index];
     const position = achievement(sim, definition);
-    if (position) completeObjective(sim, definition, index, position);
+    if (position) {
+      completeObjective(sim, definition, index, position);
+      if (state.priority) {
+        const [next] = chapterOrder(state);
+        if (next) state.priority = next;
+        else delete state.priority;
+        resetSuggestion(state);
+      }
+    }
   }
   updateIdleSuggestion(sim);
   return state;
@@ -244,9 +300,14 @@ export function notebookModel(sim) {
   const cursor = firstIncomplete < 0 ? OBJECTIVE_DEFS.length - 1 : firstIncomplete;
   const start = Math.max(0, Math.min(cursor > 0 ? cursor - 1 : cursor,
     OBJECTIVE_DEFS.length - NOTEBOOK.VISIBLE_OBJECTIVES));
-  const entries = OBJECTIVE_DEFS.slice(start, start + NOTEBOOK.VISIBLE_OBJECTIVES).map((definition, offset) => ({
+  const priority = state.priority ? chapterOrder(state) : [];
+  const visible = priority.length
+    ? [...priority.map(objectiveDefinition), ...OBJECTIVE_DEFS.filter(def => !priority.includes(def.id)
+      && !state.completedIds.includes(def.id))].slice(0, NOTEBOOK.VISIBLE_OBJECTIVES)
+    : OBJECTIVE_DEFS.slice(start, start + NOTEBOOK.VISIBLE_OBJECTIVES);
+  const entries = visible.map(definition => ({
     id: definition.id,
-    index: start + offset,
+    index: OBJECTIVE_DEFS.indexOf(definition),
     textKey: definition.textKey,
     hintKey: definition.hintKey,
     donePhraseKey: definition.donePhraseKey,
@@ -256,6 +317,10 @@ export function notebookModel(sim) {
   const suggested = objectiveDefinition(state.suggestionObjectiveId);
   return {
     entries,
+    active: state.priority ?? OBJECTIVE_DEFS[firstIncomplete]?.id ?? null,
+    chapter: state.priority ? chapterFor(state.priority) : null,
+    total: OBJECTIVE_DEFS.length,
+    done: state.completedIds.length,
     suggestionObjectiveId: suggested?.id ?? null,
     suggestion: suggested ? {
       objectiveId: suggested.id,

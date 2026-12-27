@@ -1,13 +1,16 @@
 import { ALERTS, NEEDS, POWER, TIME, WATER, WORK } from '../data/balance.js';
 import { productionScale, roomDefinition, roomJobCount } from '../data/rooms.js';
 import { EXODUS, RADIATION } from '../data/surface.js';
+import { foodOutlookDays, legacyKitOutlook } from '../sim/v2Reserves.js';
+import { dailyOutputFactor } from '../sim/roomRates.js';
 import { fittingError } from '../sim/rooms.js';
 import { excavationOccupants } from '../sim/networks.js';
-import { resourceTotals } from '../sim/resources.js';
+import { resourceTotals, spendableAmount } from '../sim/resources.js';
+import { excavationReachable } from '../sim/nav.js';
 import { trappedSurvivors } from '../sim/collapseRescue.js';
 import { bodyPendingWarning, personFloodRedHeld, roomFloodRedHeld } from '../sim/alerts.js';
 import { kitCraftShortfall, kitStatus } from '../sim/exodus.js';
-import { waterChainModel } from '../sim/waterChain.js';
+import { waterOutlook } from '../sim/waterChain.js';
 import { tr } from '../data/strings.fr.js';
 import { formatNumber } from './tooltips.js';
 
@@ -69,9 +72,9 @@ export function fittingModel(sim, excavation, roomType) {
   }
   if (error === 'overlap') error = excavation.roomType ? 'roomAlreadyFitted' : 'fitAlreadyQueued';
   if (!error && (sim.jobs ?? []).some((job) => job.type === 'fit' && job.excavationId === excavation.id && job.status !== 'done')) error = 'fitAlreadyQueued';
-  const totals = resourceTotals(sim);
+  if (!error && sim.world && !excavationReachable(sim, excavation)) error = 'roomUnreachable';
   const missing = Object.entries(definition.cost).map(([key, required]) => ({
-    key, required, available: totals[key] ?? 0,
+    key, required, available: spendableAmount(sim, key),
   })).filter((entry) => entry.available < entry.required);
   if (!error && missing.length) error = 'noResources';
   return { ok: !error, error, definition, missing };
@@ -109,7 +112,7 @@ function excavationBaseName(excavations, excavation) {
   return tr('roomTypeNumber', { name: base, id: index + 1 });
 }
 
-export function roomProductionModel(excavation) {
+export function roomProductionModel(excavation, sim = null) {
   const roomType = effectiveRoomType(excavation);
   const definition = roomDefinition(roomType);
   if (!definition) return { roomType, definition: null, entries: [] };
@@ -120,9 +123,10 @@ export function roomProductionModel(excavation) {
   const add = (code, value, extra = {}) => {
     if (Number.isFinite(value) && value !== 0) entries.push({ code, values: { value, ...extra } });
   };
-  add('foodPerDay', definition.foodPerDay * scale);
+  const factor = sim ? dailyOutputFactor(sim, excavation) : 1;
+  add('foodPerDay', definition.foodPerDay * scale * factor);
   if (definition.inputResource) add('resourceConsumptionPerDay', definition.inputPerDay * scale, { resource: definition.inputResource });
-  if (definition.outputResource) add('waterPerDay', definition.waterPerDay * scale, { resource: definition.outputResource });
+  if (definition.outputResource) add('waterPerDay', definition.waterPerDay * scale * factor, { resource: definition.outputResource });
   else add('waterConsumptionPerDay', definition.waterPerDay * scale);
   add('mealsPerDay', definition.mealsPerDay);
   add('greyWaterPerPersonDay', definition.greyWaterPerPersonDay);
@@ -169,6 +173,40 @@ export function roomEnvironmentModel(sim, excavation) {
   };
 }
 
+const activityLabels = {
+  carried:'taskCarried', celebrating:'taskCelebrate', mourning:'taskMourn', listeningRock:'taskListen',
+  clearing:'clearingRubble',
+};
+const jobLabels = {
+  fit:'taskFit', support:'taskBrace', lining:'taskLining', coating:'taskSealing', crank:'crank',
+  manualVentilation:'manualVentilation', repair:'repairing', machineRepair:'repairing',
+};
+
+// Animation states are shared by several jobs. Resolve the real assignment
+// for the portrait, shortcut and directory, including the last pose of a job.
+export function residentTask(sim, person) {
+  const task=person.task ?? 'idle';
+  if(person.dead || person.health<=0)return tr('activityDead');
+  if(person.activity?.type==='carryingChild') return tr('taskCarryChild');
+  if(task==='caring' && person.personal?.type==='care') return tr('surveyReceivingCare');
+  const carried=person.carrying?.resource ?? person.carrying?.key;
+  if(task==='carrying' || (task==='climb' && carried)) {
+    return carried ? tr('taskHaulNamed',{name:tr(carried)}) : tr('taskHaul');
+  }
+  if(person.surfaceCrewId!=null && task==='working') return tr('surveySurface');
+  if(person.crisis?.behavior && person.crisis.behavior===task && tr(task)===task)return tr('crisis');
+  if(task!=='working')return tr(Object.hasOwn(activityLabels,task)?activityLabels[task]:task);
+  const job=(person.jobId!=null && sim.jobs?.find(j=>j.id===person.jobId)) || person.heldWork;
+  if(!job || job.type==='dig')return tr('working');
+  if (job.type==='produce') {
+    const room=sim.excavations?.find(r=>r.id===job.excavationId);
+    return room ? tr('taskStation',{name:excavationDisplayName(sim.excavations,room)}) : tr('production');
+  }
+  if(job.type==='haul' || job.type==='stockHaul')return job.resource
+    ? tr('taskCollect',{name:tr(job.resource)}) : tr('taskHaul');
+  return tr(Object.hasOwn(jobLabels,job.type)?jobLabels[job.type]:'production');
+}
+
 export function colonistModel(colonist) {
   const needs = NEED_KEYS.map((key) => {
     const rawValue = finiteOrNull(colonist?.[key]) ?? 0;
@@ -193,10 +231,42 @@ function dieselConsumers(sim) {
     && ['dug', 'fitted'].includes(excavation.state)).length;
 }
 
+// Clinical needs are independent of the radiation threshold used for the
+// exodus score. An injury can be active even at 100 health.
+export function residentHealth(person,tick=0) {
+  const injured = !!(person.injured || person.injuries?.length);
+  const sick = !!person.diseases?.length;
+  const weakened = (person.health ?? 100) < 100;
+  const dose = radiationDoseModel(person,tick);
+  return { injured,sick,weakened,dose,
+    watch:injured || sick || weakened || dose.status!=='healthy' };
+}
+
+export function patientCountLabel(sim,room) {
+  if(room?.roomType!=='infirmary' || room.state!=='fitted')return '';
+  const n=sim.colonists.filter(p=>p.health>0 && !p.dead && p.task==='caring' &&
+    p.personal?.type==='care' && p.personal.excavationId===room.id).length;
+  return n===1 ? tr('surveyPatient') : tr('surveyPatients',{n});
+}
+
+export function careCounts(sim) {
+  const data = { total:0, seen:0, injured:0, sick:0, high:0, threshold:RADIATION.HEALTHY_MAX_MSV };
+  for (const person of sim.colonists??[]) {
+    if (person.dead || person.health<=0) continue;
+    const state=residentHealth(person,sim.tick);
+    data.total++;
+    if (state.watch) data.seen++;
+    if (state.injured) data.injured++;
+    if (state.sick) data.sick++;
+    if (!state.dose.healthy) data.high++;
+  }
+  return data;
+}
+
 export function resourceStatusModel(sim, totals = resourceTotals(sim)) {
-  const alive = (sim.colonists ?? []).filter((colonist) => (colonist.health ?? 100) > 0);
-  const population = alive.length;
-  const healthy = alive.filter((colonist) => (colonist.dose ?? 0) <= 250).length;
+  const care = careCounts(sim);
+  const population = care.total;
+  const healthy = population - care.seen;
   const foodPerDay = population * WORK.FOOD_PER_MEAL;
   const waterPerDay = population * WATER.CLEAN_WATER_PER_DRINK;
   const fuelPerDay = finiteOrNull(sim.power?.fuelPerDay)
@@ -213,6 +283,7 @@ export function resourceStatusModel(sim, totals = resourceTotals(sim)) {
   return {
     population,
     healthy,
+    care,
     stocks: { food: foodStock, water: waterStock, fuel: fuelStock },
     days: {
       food: days(foodStock, foodPerDay),
@@ -248,7 +319,8 @@ function wholeDays(value) {
 // l'affiche aussi) ; sinon l'ancienne estimation sur 24 h.
 export function reserveStatusModel(sim, totals = resourceTotals(sim), water = null) {
   const fallback = resourceStatusModel(sim, totals);
-  const chain = water ?? (Array.isArray(sim.reserveHistory) && sim.reserveHistory.length > 0 ? waterChainModel(sim) : null);
+  const oldKit = legacyKitOutlook(sim);
+  const chain = water ?? (Array.isArray(sim.reserveHistory) && sim.reserveHistory.length > 0 ? waterOutlook(sim) : null);
   const model = {};
   for (const key of RESERVE_KEYS) {
     const hasContract = Boolean(sim.reserves && Object.prototype.hasOwnProperty.call(sim.reserves, key));
@@ -265,11 +337,14 @@ export function reserveStatusModel(sim, totals = resourceTotals(sim), water = nu
       };
       continue;
     }
-    const measured = measuredDays(hasContract ? contractDays : key === 'air' ? null : fallback.days[key]);
+    const measured = (key === 'food' ? foodOutlookDays(sim) : null)
+      ?? measuredDays(oldKit && Object.hasOwn(oldKit, key) ? oldKit[key]
+        : hasContract ? contractDays : key === 'air' ? null : fallback.days[key]);
     const filterCount = key === 'filters' ? finiteOrNull(contractEntry?.amount) ?? totals.filters ?? 0 : null;
     model[key] = {
       key,
       days: wholeDays(measured),
+      ...(oldKit && Object.hasOwn(oldKit, key) ? { legacyKit: true } : {}),
       severity: key === 'filters' ? filterSeverity(measured, filterCount, filtering(sim))
         : measured === null ? 'neutral' : measured > 10 ? 'green' : measured > 3 ? 'yellow' : 'red',
       overlay: RESERVE_OVERLAYS[key],

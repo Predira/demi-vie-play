@@ -1,3 +1,5 @@
+import { drawCargo } from './cargo.js';
+import { workHands, drawWorkTool } from './work-tools.js';
 import { P, TAU, hash, clamp } from './palette.js';
 import { box, ellipse, line, poly, gradient } from './primitives.js';
 import { drawOutsideAnimal, drawOutsideClothes, drawOutsideMask, ANIMAL_KINDS } from './outsiders.js';
@@ -260,6 +262,7 @@ export function drawColonist(c,x,y,cellPx,opts={}) {
   const f=colonistFeatures(opts.seed??1,age,opts.sex),s=samplePose(pose,t,age),colors=suited?['#a5a483','#cebf91','#737e6d']:OUTFITS[job],detail=cellPx>=30;
   if (typeof opts.skin === 'string' && /^#[0-9a-f]{6}$/i.test(opts.skin)) f.skin = opts.skin;
   const handColor=suited?'#4f6663':f.skin;
+  const hasTool=pose==='work' && workHands(s,opts.tool,t);
   if(outsider==='stranger'||outsider==='strangerChild') {s.lean+=.17;s.head+=.16;s.hands=[[.05,-.40],[.15,-.34]];}
   if(outsider==='raider') {s.hands[1]=[.35,-.17];s.lean+=.045;}
   // Optional integration anchor, in unmirrored metres from the soles. It keeps a
@@ -294,11 +297,10 @@ export function drawColonist(c,x,y,cellPx,opts={}) {
   }
   if(pose==='carry') {
     c.save();c.translate(-.46,-1.02);c.rotate(-.08);
-    box(c,-.30,-.12,.65,.52,gradient(c,-.3,-.1,.6,.5,'#bd9962','#8b673e'),.035);
-    for(let i=0;i<3;i++) line(c,[-.28,-.01+i*.14,.32,-.01+i*.14], '#6b5137',.022);
-    line(c,[-.18,-.10,-.18,.36], '#d3b378',.07);line(c,[.22,-.10,.22,.36], '#d3b378',.07);
-    box(c,-.02,.09,.17,.10,'#d9ca9f',.012,null);c.restore();
+    drawCargo(c,opts.cargo);
+    c.restore();
   }
+  if(hasTool) drawWorkTool(c,s,opts.tool,opts.cargo);
   head(c,f,job,suited?'suit':pose,s.head,detail,age,t);
   if(outsider==='raider')drawOutsideMask(c,f,age);
   if(pose==='crisis')arm(c,s.hands[0],colors,handColor,true,pose);
@@ -320,7 +322,7 @@ export function drawColonist(c,x,y,cellPx,opts={}) {
     c.beginPath();c.arc(.25,-.105,.15,0,Math.PI);c.fillStyle=P.metal;c.fill();
     const h=s.hands[1];line(c,[h[0],h[1],h[0]+.12,h[1]-.035],P.cream,.025);ellipse(c,h[0]+.13,h[1]-.038,.035,.018,P.metalLight);
   }
-  if(pose==='work') {const h=s.hands[1];line(c,[h[0],h[1],h[0]+.06,h[1]-.18],P.woodLight,.038);box(c,h[0]-.03,h[1]-.23,.20,.075,P.metalLight,.015);}
+  if(pose==='work'&&!hasTool) {const h=s.hands[1];line(c,[h[0],h[1],h[0]+.06,h[1]-.18],P.woodLight,.038);box(c,h[0]-.03,h[1]-.23,.20,.075,P.metalLight,.015);}
   c.restore();
   if(pose==='dig'&&s.impact){
     const hit=pickaxeGeometry(t,opts.seed??1,age),p=clamp(hit.impactAge);

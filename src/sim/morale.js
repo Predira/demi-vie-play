@@ -1,4 +1,5 @@
 import { ALERTS, HEAT, NEEDS, TIME, WATER } from '../data/balance.js';
+import { workBonus } from './works.js';
 import { PEOPLE, TRAITS } from '../data/people.js';
 import { excavationAt } from './networks.js';
 import { getJob, isLifeSupportJob, releaseJob } from './jobs.js';
@@ -37,6 +38,8 @@ function collectiveCare(sim) {
   return {
     active: lawEffect(sim, 'socialCare', 0) > 0 || rooms.length > 0,
     commons: rooms.some((room) => room.roomType === 'commons'),
+    forum: sim.m6?.works?.life?.roomType === 'commons'
+      ? rooms.reduce((bonus, room) => room.roomType === 'commons' ? Math.max(bonus, workBonus(sim, room)) : bonus, 0) : 0,
     chapel: rooms.some((room) => room.roomType === 'chapel'),
   };
 }
@@ -199,6 +202,10 @@ function moraleTarget(sim, colonist, care) {
   addCause(causes, 'morale_research', research);
   target += research;
 
+  if (care.forum) {
+    addCause(causes, 'morale_workCommons', care.forum);
+    target += care.forum;
+  }
   if (!care.commons) {
     addCause(causes, 'morale_noCommons', PEOPLE.NO_COMMONS_MORALE);
     target += PEOPLE.NO_COMMONS_MORALE;

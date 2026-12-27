@@ -4,8 +4,11 @@ import { World } from './world.js';
 import { generateWorld } from './worldgen.js';
 import { createInitialColonists, updateColonists } from './colonists.js';
 import { updateJobs, queueExcavation, queueLining, queueCoating, queueSupport, queueRepair, queueMachineRepair, cancelJobsFor, digLiningAvailable } from './jobs.js';
-import { cancelExcavation, planDoor, planExcavation } from './excavation.js';
+import { cancelExcavation, planDoor, planExcavation, validateExcavation } from './excavation.js';
 import { doorWallRisk, evaluateProspect, updateIntegrity, updateStructure } from './structure.js';
+import { FITTABLE_ROOMS, roomDefinition } from '../data/rooms.js';
+import { orderShoring } from './shoring.js';
+import { workFor } from '../data/works.js';
 import { queueFitting, updateRooms } from './rooms.js';
 import { updatePower } from './power.js';
 import { updateWater } from './water.js';
@@ -29,6 +32,9 @@ import { previewSurfaceConstruction, startSurfaceConstruction, updateSurfaceStru
 import { cancelKitCraft, initializeExodus, launchExodus, previewExodus, startKitCraft, updateExodus } from './exodus.js';
 import { applyM5, captureJournal, initializeM5, updateM5, updateM5Clock } from './m5.js';
 import { evacuateRoom, cancelEvacuation, restoreEvacuations, updateEvacuations } from './evacuation.js';
+import { demieCount } from './demies.js';
+import { commissionWork } from './works.js';
+import { followChapter } from './objectives.js';
 import { initializeM6, recordM6Order, updateM6 } from './m6.js';
 import { initializeLeftOutside, updateLeftOutside } from './leftOutside.js';
 import { engraveVeillee, initializeVeillee, updateVeillee } from './veillee.js';
@@ -114,11 +120,27 @@ export class Sim {
     } else if (order.type === 'dig') {
       // Soutènement choisi mais impayable ou verrouillé : refuser l'ordre avant
       // de planifier quoi que ce soit, avec la raison, plutôt que creuser nu.
-      const liningReady = digLiningAvailable(this, order);
+      let liningReady = digLiningAvailable(this, order);
+      // planExcavation trims a gallery to the wall it meets. queueLining
+      // charges the resulting length. Check that length before refusing
+      // a wider drawing, without validating every ordinary dig twice.
+      if (order.kind === 'gallery' && liningReady.error === 'digLiningNoResources') {
+        const { trimmed } = validateExcavation(this, order);
+        if (trimmed) liningReady = digLiningAvailable(this, { ...order, ...trimmed });
+      }
       if (!liningReady.ok) result = liningReady;
       else {
         result = planExcavation(this, order);
         if (result.ok) {
+          // Remember the player's drawing intention, even when it still
+          // falls short. Only a separate fit order can spend resources.
+          const type = order.plan?.roomType;
+          if (FITTABLE_ROOMS.includes(type)) {
+            const def = roomDefinition(type);
+            if (!def.foundOnly && (def.kinds ?? ['room']).includes(result.excavation.kind)) {
+              result.excavation.plan = { roomType:type, work:!!(order.plan.work && workFor(type)) };
+            }
+          }
           const queued = queueExcavation(this, result.excavation);
           result.job = queued.ok ? queued.job : null;
         }
@@ -129,6 +151,8 @@ export class Sim {
     } else if (order.type === 'coating') {
       const excavation = this.excavation(order.excavationId);
       if (excavation) result = queueCoating(this, excavation, order.coating) ?? { ok: true };
+    } else if (order.type === 'shoring') {
+      result = orderShoring(this, order);
     } else if (order.type === 'support') {
       const excavation = this.excavation(order.excavationId);
       if (excavation) result = queueSupport(this, excavation, order.x, order.material ?? 'wood') ?? { ok: true };
@@ -159,6 +183,10 @@ export class Sim {
         excavation.disabled = !excavation.disabled;
         result = { ok: true };
       }
+    } else if (order.type === 'followChapter') {
+      result = followChapter(this, order.objectiveId);
+    } else if (order.type === 'commissionWork') {
+      result = commissionWork(this, order, demieCount(this.tick));
     } else if (order.type === 'law') {
       result = signLaw(this, order.lawId);
     } else if (order.type === 'research') {

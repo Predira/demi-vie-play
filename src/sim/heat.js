@@ -88,10 +88,12 @@ export function coldDamagePerHour(temperature) {
     + fraction * (HEAT.COLD_DAMAGE_SEVERE_PER_HOUR - HEAT.COLD_DAMAGE_MID_PER_HOUR);
 }
 
+export function surfaceFeltTemperature(tick) {
+  return surfaceTemperature(tick / TIME.TICKS_PER_DAY) + HEAT.SURFACE_SUIT_C;
+}
+
 export function colonistFeltTemperature(sim, colonist) {
-  if (colonist.y < WORLD.SURFACE_Y) {
-    return surfaceTemperature(sim.tick / TIME.TICKS_PER_DAY) + HEAT.SURFACE_SUIT_C;
-  }
+  if (colonist.y < WORLD.SURFACE_Y) return surfaceFeltTemperature(sim.tick);
   const room = excavationAt(sim, colonist.x, colonist.y);
   const temperature = activeExcavation(room) && Number.isFinite(room.temperature)
     ? room.temperature : rockTemperature(sim, Math.max(0, colonist.y - WORLD.SURFACE_Y));

@@ -1,11 +1,15 @@
 import { AIR, NEEDS, POWER, TIME, WATER } from '../data/balance.js';
 import { evaluateExcavation, suggestSupport } from '../sim/structure.js';
-import { aquiferPreviewHint } from '../sim/waterChain.js';
+import { futureImpact, siteForecast } from '../sim/v2Dig.js';
+import { studyButton } from './shoring.js';
+import { capacityLabel, outputReport, productionText, supportReport } from './output.js';
+import { workRoomPanel } from './works.js';
+import { digPanel, impactLine, placeDigPanel, savedProject, projectButton } from './v2Dig.js';
 import { roomIsDamp } from '../render/supports.js';
 import { digHeldHint, digWaitingAccess } from '../sim/jobs.js';
 import { tr } from '../data/strings.fr.js';
 import { paintPortrait, portraitMarkup } from '../render/portraits.js';
-import { colonistModel, excavationDisplayName, latestAlertModel, radiationDoseModel, roomEnvironmentModel, roomProductionModel } from './models.js';
+import { colonistModel, patientCountLabel, residentTask, excavationDisplayName, latestAlertModel, radiationDoseModel, roomEnvironmentModel, roomProductionModel } from './models.js';
 import { formatJournalEntry } from './journal.js';
 import { formatDose, formatNumber, formatTemperature, reasonText } from './tooltips.js';
 import { colonistSocialPanel, colonistTokenPanel, workshopRecipePanel } from './socialPanels.js';
@@ -62,6 +66,7 @@ export class SelectionPanel {
     this.root = root;
     this.root?.addEventListener('click', (event) => this.onClick(event));
     this.root?.addEventListener('change', (event) => this.onChange(event));
+    this.root?.addEventListener('scroll', () => this.updateRoomLink(), { passive:true });
     this.root?.addEventListener('keydown', (event) => {
       if (event.target.closest?.('summary[data-locker-focus]')
         && ['Space', 'Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.code)) {
@@ -106,6 +111,11 @@ export class SelectionPanel {
       this.lockerHoldOpened = null;
       return;
     }
+    const link = event.target.closest('[data-room-link]');
+    if (link?.dataset?.roomLink) {
+      this.jumpRoom(link.dataset.roomLink);
+      return;
+    }
     const m5Button = event.target.closest('[data-m5-action]');
     if (m5Button && this.game.ui?.m5Panels?.handleAction(m5Button.dataset.m5Action, m5Button)) return;
     const m4Button = event.target.closest('[data-m4-action]');
@@ -117,6 +127,17 @@ export class SelectionPanel {
     if (action === 'close') {
       this.cancelLockerHold();
       this.game.select(null);
+      return;
+    }
+    if (selection?.type === 'excavation' && action === 'works') {
+      this.game.ui.buildMenu.openWorks(this.game.sim.excavation(selection.id));
+      return;
+    }
+    if (selection?.type === 'colonist' && action === 'follow') {
+      const camera = this.game.camera;
+      camera.follow(camera.trackedId === selection.id ? null : selection.id);
+      camera.updateFollow?.(this.game.sim, selection);
+      this.refresh();
       return;
     }
     if (selection?.type === 'colonist' && action === 'tokenBoard') {
@@ -136,7 +157,31 @@ export class SelectionPanel {
     }
     if (!selection || selection.type !== 'excavation') return;
     const excavationId = selection.id;
-    if (action === 'door') {
+    if (action === 'study' && Number(button.dataset.room) === excavationId) {
+      this.game.ui.buildMenu.openStudy(this.game.sim.excavation(excavationId));
+      return;
+    }
+    if (action === 'patients') {
+      this.game.ui.openSurvey('care');
+      return;
+    }
+    if (action === 'prepare-fit' && Number(button.dataset.room) === excavationId) {
+      this.game.ui.buildMenu.prepareProject(this.game.sim.excavation(excavationId));
+      return;
+    }
+    if (action === 'brace-site') {
+      // Re-read the job queue and stock at activation. A stale card, a
+      // double click or another selection must never order a different prop.
+      const forecast = siteForecast(this.game.sim, this.game.sim.excavation(excavationId));
+      const choice = forecast?.solution;
+      if (Number(button.dataset.excavationId) !== excavationId || choice?.type !== 'support'
+        || Number(button.dataset.x) !== choice.x) {
+        this.game.ui.toast?.('v2DigPropStale');
+        this.refresh();
+        return;
+      }
+      this.game.ui.applyOrder({ type: 'support', excavationId, x: choice.x, material: choice.material });
+    } else if (action === 'door') {
       this.game.setTool({ type: 'door', excavationId });
     } else if (action === 'prop') {
       // Le matériau choisi dans l'onglet Soutenir vaut aussi pour ce bouton.
@@ -160,7 +205,15 @@ export class SelectionPanel {
 
   refresh() {
     if (!this.root) return;
+    this.digReading = null;
     const selection = this.game.selection;
+    const target = selection ? selection.type+'-'+selection.id : null;
+    if (this.selectionKey !== target || this.panelSim !== this.game.sim) {
+      this.selectionKey = target;
+      this.panelSim = this.game.sim;
+      this.roomNodes = this.blocks = this.lockerPersonId = this.siteHtml = null;
+      this.root.scrollTop = 0;
+    }
     if (!selection && this.game.sim.scenario && this.game.overlay === 'constraints') {
       this.renderScenario();
       return;
@@ -206,7 +259,7 @@ export class SelectionPanel {
     const statusKey = color === 'red' ? 'danger' : color === 'yellow' ? 'cracking' : 'stable';
     const environment = roomEnvironmentModel(this.game.sim, excavation);
     const roomAlert = latestAlertModel(this.game.sim, excavation.id);
-    const production = roomProductionModel(excavation);
+    const production = roomProductionModel(excavation, this.game.sim);
     const definition = production.definition;
     const integrity = clampPercent(excavation.integrity);
     const powerKey = powerStatus(environment, definition);
@@ -217,9 +270,38 @@ export class SelectionPanel {
       ${production.roomType ? `<button type="button" data-action="toggleRoom" ${excavation.machineBroken ? 'disabled' : ''}>${escapeHtml(tr(environment.disabled ? 'roomEnable' : 'roomDisable'))}</button>` : ''}
       ${['planned', 'digging'].includes(excavation.state) ? `<button type="button" class="danger-button" data-action="cancel">${escapeHtml(tr('cancelDig'))}</button>` : ''}
     </div>`;
+    const site = siteForecast(this.game.sim, excavation);
+    if (site) {
+      this.digReading = site.ok ? site : null;
+      placeDigPanel(this.root, this.game, excavation);
+      const dimensions = `${formatNumber(excavation.w, true)} × ${formatNumber(excavation.h, true)} m`;
+      const activeLoad = site.dug > 0
+        ? `<div class="stress-heading ${color}"><span>${escapeHtml(tr('v2DigNow'))}</span><strong>${formatNumber(stress.ratio)}</strong></div>`
+        : '';
+      const evacuation = excavation.state === 'digging' ? evacuationPanel(this.game.sim, excavation) : '';
+      const urgent = excavation.evacuation || color === 'red' || roomAlert?.severity === 'red';
+      const airDanger = environment.o2 < AIR.DANGER_O2 || environment.co2 > AIR.DANGER_CO2;
+      const html = `${heading}
+        <div class="badges"><span class="badge">${escapeHtml(tr(excavation.state))}</span>${roomAlert ? `<span class="badge ${roomAlert.severity}">${escapeHtml(formatJournalEntry(roomAlert.entry, this.game.sim.excavations, {sim:this.game.sim, live:true}))}</span>` : ''}</div>
+        ${urgent ? evacuation : ''}
+        ${environment.floodRatio > WATER.FLOOD_UNUSABLE_RATIO ? `<p class="room-warning red">${escapeHtml(tr('roomFlooded'))}</p>` : ''}
+        ${site.dug && airDanger ? `<p class="room-warning red">${escapeHtml(tr('airDanger'))}</p>` : ''}
+        ${activeLoad}${digPanel(this.game.sim, site, dimensions, true, savedProject(excavation))}
+        ${site.color !== 'green' || site.neighborRisk?.some(r=>r.color!=='green') ? studyButton(excavation) : ''}
+        ${digHeldHint(this.game.sim, excavation) ? `<p class="panel-help dig-held">${escapeHtml(tr('digHeldHint'))}</p>` : ''}
+        ${meter(tr('integrity'), integrity, integrity < 40 ? 'red' : integrity < 70 ? 'yellow' : 'green')}
+        ${actions}${urgent ? '' : evacuation}
+        ${site.dug ? roomHazardPanel(this.game.sim, excavation) : ''}`;
+      if (this.siteHtml !== html || !this.root.querySelector?.('[data-dig-forecast="site"]')) {
+        this.siteHtml = html;
+        this.root.innerHTML = html;
+      }
+      return;
+    }
+    const impact = futureImpact(this.game.sim, excavation, stress);
     const priorityOptions = POWER.PRIORITIES.map((priority) => `<option value="${priority}" ${priority === environment.priority ? 'selected' : ''}>${escapeHtml(tr(`priority_${priority}`))}</option>`).join('');
     const productionRows = production.entries.length
-      ? `<ul class="production-list">${production.entries.map((entry) => `<li>${escapeHtml(tr(entry.code, { ...entry.values, value: formatNumber(entry.values.value) }))}</li>`).join('')}</ul>`
+      ? `<ul class="production-list">${production.entries.map((entry) => `<li>${escapeHtml(productionText(entry))}</li>`).join('')}</ul>`
       : `<p class="muted">${escapeHtml(tr('noProduction'))}</p>`;
     const productionState = production.status
       ? `<div class="facts">${fact(tr('productionStatus'), tr(`production_${production.status}`))}</div>` : '';
@@ -227,16 +309,29 @@ export class SelectionPanel {
       ? tr('celsius', { value: formatTemperature(environment.temperature) }) : tr('unknown');
     const airClass = (Number.isFinite(environment.o2) && environment.o2 < AIR.DANGER_O2)
       || (Number.isFinite(environment.co2) && environment.co2 > AIR.DANGER_CO2) ? 'red' : '';
-    this.root.innerHTML = `${heading}
-      <div class="badges"><span class="badge">${escapeHtml(tr(excavation.state))}</span><span class="badge ${color}">${escapeHtml(tr(statusKey))}</span>${environment.disabled ? `<span class="badge">${escapeHtml(tr(excavation.machineBroken ? 'machineBroken' : 'roomDisabled'))}</span>` : ''}${roomAlert ? `<span class="badge ${roomAlert.severity}">${escapeHtml(formatJournalEntry(roomAlert.entry, this.game.sim.excavations))}</span>` : ''}</div>
+    const urgency = roomAlert?.severity ?? (color==='green'?'':color);
+    this.showRoom({
+      index: `${heading}<div class="room-links">
+        <button type="button" class="${urgency}" data-room-link="condition">${escapeHtml(tr('roomPageCondition'))}</button>
+        <button type="button" data-room-link="activity">${escapeHtml(tr('roomPageActivity'))}</button>
+        <button type="button" data-room-link="work">${escapeHtml(tr('roomPageWork'))}</button>
+      </div>`,
+      condition: `<div class="badges"><span class="badge">${escapeHtml(tr(excavation.state))}</span><span class="badge ${color}">${escapeHtml(tr(statusKey))}</span>${environment.disabled ? `<span class="badge">${escapeHtml(tr(excavation.machineBroken ? 'machineBroken' : 'roomDisabled'))}</span>` : ''}${roomAlert ? `<span class="badge ${roomAlert.severity}">${escapeHtml(formatJournalEntry(roomAlert.entry, this.game.sim.excavations, {sim:this.game.sim, live:true}))}</span>` : ''}</div>
+      ${projectButton(this.game.sim, excavation)}
+      ${excavation.state==='fitted' && excavation.roomType==='infirmary'
+        ? `<button class="wide" type="button" data-action="patients">${escapeHtml(patientCountLabel(this.game.sim,excavation))} · ${escapeHtml(tr('surveyPatientList'))}</button>`
+        : ''}
       ${evacuationPanel(this.game.sim, excavation)}
+      ${workRoomPanel(this.game.sim, excavation)}
+      ${impactLine(impact)}
+      ${color !== 'green' || impact && impact.color!=='green' ? studyButton(excavation) : ''}
       ${digWaitingAccess(this.game.sim, excavation) ? `<p class="panel-help dig-no-access">${escapeHtml(tr('digNoAccessHint'))}</p>` : ''}
       ${digHeldHint(this.game.sim, excavation) ? `<p class="panel-help dig-held">${escapeHtml(tr('digHeldHint'))}</p>` : ''}
-      ${supportAdviceLine(this, excavation)}
+      ${impact?.color === 'green' ? '' : supportAdviceLine(this, excavation)}
       ${meter(tr('integrity'), integrity, integrity < 40 ? 'red' : integrity < 70 ? 'yellow' : 'green')}
       <div class="stress-heading ${color}"><span>${escapeHtml(tr('stress'))}</span><strong>${formatNumber(stress?.ratio ?? 0)}</strong></div>
-      ${reasonList(stress)}
-      <h3>${escapeHtml(tr('environment'))}</h3>
+      ${reasonList(stress)}`,
+      air: `<h3>${escapeHtml(tr('environment'))}</h3>
       <div class="facts environment-facts">
         ${fact(tr('temperature'), temperature)}
         ${fact(tr('oxygen'), Number.isFinite(environment.o2) ? tr('percent', { value: formatNumber(environment.o2, true) }) : tr('unknown'))}
@@ -251,12 +346,15 @@ export class SelectionPanel {
         ${fact(tr('powerStatus'), tr(powerKey))}
         ${fact(tr('powerConsumption'), tr('kilowatts', { value: formatNumber(excavation.powerDemandKw ?? definition?.powerKw ?? 0) }))}
       </div>
-      <label class="priority-label">${escapeHtml(tr('powerPriority'))}<select data-setting="powerPriority" aria-label="${escapeHtml(tr('powerPriority'))}">${priorityOptions}</select></label>
-      <h3>${escapeHtml(tr('production'))}</h3>
-      ${productionState}${productionRows}${workshopRecipePanel(this.game.sim, excavation)}
-      ${production.roomType === 'exodusDepot' ? exodusDepotPanel(this.game.sim, excavation) : ''}
-      ${roomHazardPanel(this.game.sim, excavation)}
-      <h3>${escapeHtml(tr('structure'))}</h3>
+      `,
+      priority: `<label class="priority-label">${escapeHtml(tr('powerPriority'))}<select data-setting="powerPriority" aria-label="${escapeHtml(tr('powerPriority'))}">${priorityOptions}</select></label>`,
+      activity: `<h3>${escapeHtml(tr('production'))}</h3>
+      ${productionState}${outputReport(this.game.sim,excavation,definition)}
+      ${capacityLabel(definition)}${productionRows}`,
+      workshop: workshopRecipePanel(this.game.sim, excavation),
+      depot: production.roomType === 'exodusDepot' ? exodusDepotPanel(this.game.sim, excavation) : '',
+      hazard: roomHazardPanel(this.game.sim, excavation),
+      work: `<h3>${escapeHtml(tr('structure'))}</h3>
       <div class="facts">
         ${fact(tr('dimensions'), `${formatNumber(excavation.w, true)} × ${formatNumber(excavation.h, true)} m`)}
         ${fact(tr('span'), `${formatNumber(stress?.span)} / ${formatNumber(stress?.maxSpan)} m`)}
@@ -264,9 +362,68 @@ export class SelectionPanel {
         ${fact(tr('depth'), tr('meters', { value: formatNumber(stress?.depth, true) }))}
         ${fact(tr('material'), tr(stress?.material ?? 'unknown'))}
         ${fact(tr('shape'), tr(excavation.shape))}
-        ${fact(tr('lining'), tr(excavation.lining ?? 'none'))}
+        ${fact(tr('outMaterial'), tr(excavation.lining ?? 'none'))}
         ${fact(tr('coating'), tr(excavation.coating ?? 'none'))}
-      </div>${actions}`;
+      </div>${supportReport(this.game.sim,excavation)}
+      ${color==='green' && (!impact || impact.color==='green') ? studyButton(excavation) : ''}`,
+      actions,
+    });
+  }
+
+  // Refresh only changed sections. In particular a changing work log must
+  // never destroy a native select, a held pointer or the focused button.
+  showRoom(parts) {
+    const root=this.root, first=!this.blocks || !root.querySelector?.('[data-room-block="index"]');
+    if(first) {
+      root.innerHTML=Object.entries(parts).map(([key,html])=>
+        `<div data-room-block="${key}">${html}</div>`).join('');
+      this.blocks=parts;
+      this.roomNodes=Object.fromEntries(Array.from(root.querySelectorAll?.('[data-room-block]')??[],
+        node=>[node.dataset.roomBlock,node]));
+      root.scrollTop=0;
+      this.updateRoomLink();
+      return;
+    }
+    const focus=root.ownerDocument?.activeElement;
+    for(const [key,html] of Object.entries(parts)){
+      const node=this.roomNodes[key];
+      if(!node || this.blocks[key]===html)continue;
+      const active=focus && node.contains(focus);
+      if (active && focus.tagName==='SELECT' && html.includes('<select')) {
+        // The native menu may be navigating without having committed a
+        // change yet. The containing sections are refreshed after blur.
+        continue;
+      }
+      const controls=active ? Array.from(node.querySelectorAll('button,select,input')) : [];
+      const position=controls.indexOf(focus);
+      node.innerHTML=html;
+      this.blocks[key]=html;
+      if(position>=0) {
+        const next=node.querySelectorAll('button,select,input')[position];
+        if(next && next.tagName===focus.tagName && next.dataset.action===focus.dataset.action
+            && next.dataset.roomLink===focus.dataset.roomLink)next.focus({preventScroll:true});
+      }
+    }
+  }
+
+  jumpRoom(key) {
+    const nodes=this.roomNodes;
+    if(!this.blocks || !nodes?.[key])return;
+    this.root.scrollTop=key==='condition'?0:nodes[key].offsetTop-nodes.index.offsetHeight;
+    this.updateRoomLink();
+  }
+
+  updateRoomLink() {
+    const root=this.root,nodes=this.roomNodes;
+    if(!this.blocks || !nodes?.index?.isConnected)return;
+    const threshold=root.scrollTop+nodes.index.offsetHeight+6;
+    const atBottom=root.scrollTop>0 && root.scrollTop+root.clientHeight>=root.scrollHeight-2;
+    const here=atBottom || threshold>=nodes.work.offsetTop ? 'work'
+      : threshold>=nodes.activity.offsetTop ? 'activity' : 'condition';
+    for(const button of nodes.index.querySelectorAll('[data-room-link]')){
+      if(button.dataset.roomLink===here)button.setAttribute('aria-current','location');
+      else button.removeAttribute('aria-current');
+    }
   }
 
   renderColonist(id) {
@@ -276,7 +433,7 @@ export class SelectionPanel {
       return;
     }
     const model = colonistModel(colonist);
-    const task = colonist.task === 'clearing' ? 'clearingRubble' : colonist.task ?? 'idle';
+    const task = residentTask(this.game.sim,colonist);
     const carrying = colonist.carrying
       ? `<p class="carrying">${escapeHtml(tr('carryingResource', { value: `${tr(colonist.carrying.resource ?? colonist.carrying.key)} · ${formatNumber(colonist.carrying.amount ?? colonist.carrying.quantity ?? 0, true)}` }))}</p>`
       : '';
@@ -296,10 +453,11 @@ export class SelectionPanel {
       ${model.needs.map((need) => meter(tr(need.key === 'air' ? 'airNeed' : need.key), need.value, need.severity)).join('')}
       <div class="facts">${injuries}${diseases}</div></details>`;
     const html = `<div class="panel-heading colonist-heading locker-heading" data-locker-section="identity">${portraitMarkup(colonist)}<div><span class="eyebrow">${escapeHtml(tr('lockerTitle'))}</span><h2>${escapeHtml(colonist.name)}</h2>${age}<p class="locker-before">${escapeHtml(formerTrade(colonist))}</p><small>${escapeHtml(tr(`lifeStage_${colonist.lifeStage ?? 'adult'}`))}</small></div><button type="button" class="icon-button" data-action="close" aria-label="${escapeHtml(tr('closeSelection'))}">×</button></div>
+      ${colonist.health > 0 && this.game.camera?.follow ? `<button type="button" class="wide follow-person" data-action="follow" aria-pressed="${this.game.camera.trackedId === id}" title="${escapeHtml(tr('v2FollowHelp'))}">${escapeHtml(tr(this.game.camera.trackedId === id ? 'v2FollowOff' : 'v2FollowOn', { name: colonist.name }))}</button>` : ''}
       ${colonistTokenPanel(this.game.sim, colonist)}
       <section data-locker-section="dosimeter" class="locker-dosimeter"><h3>${escapeHtml(tr('lockerDosimeter'))}</h3><div class="facts">${dose}</div>${colonistSkyHoursPanel(this.game.sim, colonist)}
       <section class="dose-effects ${radiation.status}" data-radiation-effects><h3>${escapeHtml(tr('radiationEffects'))}</h3><span class="badge ${radiation.status === 'healthy' ? 'green' : radiation.status === 'high' ? 'yellow' : 'red'}">${escapeHtml(tr(radiation.labelKey))}</span>${radiation.effectKeys.map((key) => `<p>${escapeHtml(tr(key))}</p>`).join('')}</section>
-      </section><div class="facts locker-task">${fact(tr('task'), tr(task))}${model.idleReason ? fact(tr('inactivityReason'), tr(model.idleReason)) : ''}</div>${carrying}
+      </section><div class="facts locker-task">${fact(tr('task'), task)}${model.idleReason ? fact(tr('inactivityReason'), tr(model.idleReason)) : ''}</div>${carrying}
       ${colonistSocialPanel(this.game.sim, colonist, { needsMarkup, souvenirMarkup: souvenirSection })}
       ${colonist.deathReport ? causePanel(colonist.deathReport, this.game.sim, { embedded: true }) : ''}`;
     // The panel refreshes while playing: an expanded figure or needs drawer must
@@ -381,32 +539,16 @@ export class PreviewPanel {
     const tool = this.game.tool;
     this.root.className = '';
     if (!preview) {
-      const helpKey = tool?.type === 'dig' ? 'previewHelp' : tool?.type === 'door' ? 'doorHelp' : tool?.type === 'support' ? 'supportHelp' : null;
+      const helpKey = tool?.type === 'door' ? 'doorHelp' : tool?.type === 'support' ? 'supportHelp' : null;
       this.root.hidden = !helpKey;
       this.root.textContent = helpKey ? tr(helpKey) : '';
       return;
     }
     const model = previewModel(preview, this.game.drag);
     this.root.hidden = false;
-    this.root.classList.add('visible', model.color);
-    const dimensions = model.dimensions ? `<span class="preview-size">${escapeHtml(model.dimensions)}</span>` : '';
-    const reasons = model.reasons.length
-      ? `<ul>${model.reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join('')}</ul>`
-      : '';
-    const geologist = preview.geologist;
-    const geology = geologist ? `<p class="m6-geologist" data-geologist-id="${geologist.id}">${escapeHtml(tr(geologist.expert ? 'm6GeologistExact' : 'm6GeologistRange', {
-      name: geologist.name,
-      skill: formatNumber(geologist.skill, true),
-      estimate: geologist.estimate,
-      min: geologist.min,
-      max: geologist.max,
-    }))}</p>` : '';
-    const waterHint = aquiferPreviewHint(this.game.sim, preview.order ?? this.game.drag);
-    const aquifer = waterHint ? `<p class="m6b-aquifer-hint" data-aquifer-hint="${waterHint.key}">${escapeHtml(tr(waterHint.key, waterHint.params))}</p>` : '';
-    const support = supportPreviewHint(preview);
-    const supportLine = support ? `<p class="preview-support ${support.color}" data-preview-support="${support.color}">${escapeHtml(tr(support.key))}</p>` : '';
-    const neighbours = (preview.neighborRisk ?? []).map((risk) => `<p class="preview-support ${risk.color}" data-preview-neighbor="${risk.id}">`
-      + `${escapeHtml(tr('previewNeighborRisk', { name: excavationDisplayName(this.game.sim.excavations, risk.id), ratio: formatNumber(risk.ratio) }))}</p>`).join('');
-    this.root.innerHTML = `<div class="preview-summary"><strong>${escapeHtml(model.summary)}</strong>${dimensions}</div>${supportLine}${geology}${aquifer}${neighbours}${reasons}`;
+    const neighborDanger = preview.neighborRisk?.some(risk => risk.color === 'red');
+    this.root.classList.add('visible', preview.admissionError || neighborDanger ? 'red' : model.color);
+    placeDigPanel(this.root, this.game, this.game.drag);
+    this.root.innerHTML = digPanel(this.game.sim, preview, model.dimensions, false, this.game.ui?.buildMenu?.project);
   }
 }

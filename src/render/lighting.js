@@ -1,5 +1,6 @@
-﻿import { roomFloodArt, roomTypeFor, shownPowerArt } from './rooms.js';
+import { roomFloodArt, roomTypeFor, shownPowerArt } from './rooms.js';
 
+import { passageLights, cutLamp, paintLamp } from './worklights.js';
 import { excavationFeedback, roomOpening } from './excavationFeedback.js';
 
 const masks = new WeakMap();
@@ -63,9 +64,18 @@ function maskSignature(rooms, game, view) {
       }) : null])]);
 }
 
-function compositeMask(ctx, canvas, view, game, rooms, feedback, cache) {
+function clipLamp(ctx,lamp,view) {
+  ctx.beginPath();
+  for (const room of lamp.regions) roomPath(ctx,room,view,false);
+  ctx.clip();
+  ctx.beginPath();
+  ctx.rect(view.sx(lamp.left),view.sy(lamp.room.y), (lamp.right-lamp.left)*view.cellSize, lamp.room.h*view.cellSize);
+  ctx.clip();
+}
+
+function compositeMask(ctx, canvas, view, game, rooms, feedback, cache, lamps) {
   let composite = canvas;
-  if (feedback.openings.size && !game.options?.reduceMotion) {
+  if (lamps.length || (feedback.openings.size && !game.options?.reduceMotion)) {
     if (!cache.openingCanvas) {
       if (typeof OffscreenCanvas === 'function') cache.openingCanvas = new OffscreenCanvas(canvas.width, canvas.height);
       else if (typeof document !== 'undefined') cache.openingCanvas = document.createElement('canvas');
@@ -80,7 +90,10 @@ function compositeMask(ctx, canvas, view, game, rooms, feedback, cache) {
       mask.globalCompositeOperation = 'source-over'; mask.drawImage(canvas, 0, 0);
       mask.setTransform(transient.width / view.width, 0, 0, transient.height / view.height, 0, 0);
       mask.globalCompositeOperation = 'destination-out';
-      for (const room of rooms) {
+      for (const lamp of lamps) {
+        mask.save(); clipLamp(mask,lamp,view); cutLamp(mask,lamp); mask.restore();
+      }
+      if (feedback.openings.size && !game.options?.reduceMotion) for (const room of rooms) {
         const opening = roomOpening(game, room, game.renderTime ?? view.now, feedback);
         if (!opening) continue;
         const geometry = openingGeometry(room, opening, view);
@@ -97,6 +110,9 @@ function compositeMask(ctx, canvas, view, game, rooms, feedback, cache) {
   }
   ctx.save();
   ctx.drawImage(composite, 0, 0, view.width, view.height);
+  for (const lamp of lamps) {
+    ctx.save(); clipLamp(ctx,lamp,view); paintLamp(ctx,lamp); ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -153,7 +169,8 @@ function drawOpeningLights(ctx, game, rooms, view, feedback) {
 
 /** Art owns warm lamp halos. This layer owns the only darkness pass, including
  * inhabitants and particles. Fog/solid rock are already shaded by terrain. */
-export function drawLighting(ctx, game, view) {
+export function drawLighting(ctx, game, view, people) {
+  const lamps = passageLights(game.sim,view,people);
   const feedback = excavationFeedback(game, game.renderTime ?? view.now);
   const visible = (game.sim?.excavations ?? []).filter((room) => room.state !== 'planned' && room.state !== 'collapsed'
     && room.w > 0 && room.h > 0 && view.sx(room.x + room.w) >= 0 && view.sx(room.x) <= view.width
@@ -166,14 +183,14 @@ export function drawLighting(ctx, game, view) {
     const fitted = room.state === 'fitted' || (room.initial && roomTypeFor(room));
     // Reflected water remains legible in an unlit excavation. This is a cool
     // ambient reflection, below the warm illumination of an inhabited room.
-    const target = fitted && lit ? .99 : roomFloodArt(room) ? .48 : .035;
+    const target = fitted && lit ? .99 : roomFloodArt(room) ? .48 : room.initial && room.kind === 'shaft' ? .43 : .035;
     return { room, strength: fadedLightStrength(room, target, now) };
   });
   const cache = canvasFor(ctx, Math.ceil(view.width * scale), Math.ceil(view.height * scale));
   const canvas = cache?.canvas;
   const signature = cache ? maskSignature(rooms, game, view) : null;
   if (cache && cache.sim === game.sim && cache.signature === signature) {
-    compositeMask(ctx, canvas, view, game, visible, feedback, cache);
+    compositeMask(ctx, canvas, view, game, visible, feedback, cache, lamps);
     drawOpeningLights(ctx, game, visible, view, feedback);
     return;
   }
@@ -219,7 +236,7 @@ export function drawLighting(ctx, game, view) {
     mask.globalCompositeOperation = 'source-over';
     cache.signature = signature;
     cache.sim = game.sim;
-    compositeMask(ctx, canvas, view, game, visible, feedback, cache);
+    compositeMask(ctx, canvas, view, game, visible, feedback, cache, lamps);
   }
   drawOpeningLights(ctx, game, visible, view, feedback);
 }

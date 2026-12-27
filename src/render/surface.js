@@ -1,8 +1,8 @@
-﻿import { WORLD } from '../data/balance.js';
+import { WORLD, TIME } from '../data/balance.js';
 import { drawSurface as drawArtSurface, drawSurfaceStructure as drawArtStructure, drawRadioWaves } from '../../art/surface.js';
 import { drawRoomProps } from '../../art/props.js';
 import { CIVIDIS } from './overlayPalette.js';
-import { TIME } from '../data/balance.js';
+import { solarPosition } from '../sim/sun.js';
 import { DEMIES } from '../data/demies.js';
 import { demieCount } from '../sim/demies.js';
 
@@ -18,6 +18,15 @@ export function surfaceSkyColors(years = 0) {
   // Neutral light preserves the brown / gray / pale-blue progression. This is
   // a static tint, so reduced motion needs no animation or special timer.
   return { top: mix(top, [245, 245, 245], lift), bottom: mix(bottom, [245, 245, 245], lift) };
+}
+
+// Same season, sunrise and sunset as the solar panels. This is a lighting
+// calculation only, time never comes from the presentation clock.
+export function shelterDaylight(tick) {
+  const { hour, sunrise, sunset, phase } = solarPosition(tick);
+  const distance = Math.min(hour - sunrise, sunset - hour);
+  const smooth = value => value <= 0 ? 0 : value >= 1 ? 1 : value * value * (3 - 2 * value);
+  return { phase, dark: smooth((.5 - distance) / 2.4), dusk: smooth(1 - Math.abs(distance) / 3.7) };
 }
 
 export function drawSurface(ctx, rect, cellPx, opts) {
@@ -53,7 +62,9 @@ export function drawSurface(ctx, rect, cellPx, opts) {
   const landscape = { width: (WORLD.WIDTH + margin * 2) * rasterCell, height: (WORLD.SKY_HEIGHT + 2) * rasterCell,
     horizon: WORLD.SKY_HEIGHT * rasterCell, cell: rasterCell };
   ctx.save(); ctx.beginPath(); ctx.rect(rect.x ?? 0, rect.y ?? 0, width, height); ctx.clip();
-  drawArtSurface(ctx, stage, cellPx, { ...opts, skyColors, landscape });
+  const skyLight = Number.isFinite(opts.tick) ? shelterDaylight(opts.tick) : null;
+  if (skyLight) skyColors.cycle = true;
+  drawArtSurface(ctx, stage, cellPx, { ...opts, skyColors, skyLight, landscape });
   ctx.restore();
 }
 

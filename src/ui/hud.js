@@ -1,29 +1,38 @@
-import { ALERTS, CULTIVATION } from '../data/balance.js';
+import { ALERTS, CULTIVATION, TIME } from '../data/balance.js';
 import { resourceTotals } from '../sim/resources.js';
-import { reserveTrendSnapshot, restoreReserveTrend, waterChainModel } from '../sim/waterChain.js';
+import { observeProduction } from '../sim/productionLog.js';
+import { reserveTrendSnapshot, restoreReserveTrend, waterOutlook } from '../sim/waterChain.js';
 import { foodSpoilageModel } from '../sim/rooms.js';
 import { tr } from '../data/strings.fr.js';
 import { daySeconds, SPEED_STEPS, speedStep, ticksPerSecond } from '../data/speeds.js';
 import { BuildMenu } from './buildMenu.js';
 import { Journal } from './journal.js';
+import { Observer } from './observer.js';
+import { trialProfile } from './shelterStore.js';
+import { SurveyDialog } from './survey.js';
 import { PreviewPanel, SelectionPanel } from './panels.js';
 import { formatNumber, Tooltip } from './tooltips.js';
-import { calendarDate, effectiveRoomType, filterSeverity, formatReserveDays, latestAlertModel, RESERVE_KEYS, reserveDaysLabel, reserveStatusModel, resourceStatusModel, waterSeverity } from './models.js';
+import { calendarDate, residentTask, effectiveRoomType, filterSeverity, formatReserveDays, latestAlertModel, RESERVE_KEYS, reserveDaysLabel, reserveStatusModel, resourceStatusModel, waterSeverity } from './models.js';
 import { M4Panels } from './m4Panels.js';
 import { M5Panels } from './m5Panels.js';
 import { M6Panels } from './m6Panels.js';
 import { DemiesMoment, demiesHudHtml, demiesHudView } from './demies.js';
 import { openTokenBoard } from './tokenBoard.js';
 import { rescueAlertModel } from './rescuePanels.js';
-import { veilleeButtonHelp } from './veillee.js';
+import { lastDepartures, veilleeButtonHelp } from './veillee.js';
 
 const OVERLAYS = ['none', 'constraints', 'temperature', 'air', 'water', 'radiation', 'power', 'deposits'];
 const RESOURCE_KEYS = ['food', 'water', 'fuel', 'stone', 'wood', 'metal', 'cement', 'coal'];
-const EXTRA_RESOURCE_KEYS = ['clayRes', 'sandRes', 'ironOre', 'copperOre', 'leadOre', 'uraniumOre'];
+const EXTRA_RESOURCE_KEYS = [
+  'food', 'waterClean', 'fuel', 'waterDirty', 'waterGrey', 'waterRadioactive',
+  'filters', 'meds', 'seeds', 'books', 'tools', 'electronics',
+  'stone', 'wood', 'metal', 'cement', 'coal', 'organicWaste',
+  'clayRes', 'sandRes', 'scrap', 'ironOre', 'copperOre', 'leadOre', 'uraniumOre', 'animalPairs',
+];
 const COLONIST_SLOTS = 12;
 const ACTIVITY_KEYS = Object.freeze({ dig: 'activityDig', haul: 'activityHaul', repair: 'activityRepair', crank: 'activityCrank', rest: 'activityRest', idle: 'activityIdle', dead: 'activityDead' });
 // Réserves dont le bouton porte une deuxième ligne (même style que l'eau).
-const RESERVE_DETAILS = new Set(['water', 'filters']);
+const RESERVE_DETAILS = new Set(['water', 'filters', 'food', 'fuel']);
 
 /** "10 min", "60 s": the real time one game day lasts at this speed. */
 export function speedDayLength(speed) {
@@ -71,7 +80,7 @@ function provisionalHours(water) {
 }
 
 // Le compteur d'eau du bandeau : jours avant la fin de l'eau propre au rythme
-// réel (waterChainModel), le même chiffre dans la bande des ressources, sur le
+// réel (waterOutlook), le même chiffre dans la bande des ressources, sur le
 // bouton Eau et dans le panneau Eau. Au-delà d'un an : « > 1 an ».
 export function waterHudModel(water) {
   const days = water.cleanReserveDays;
@@ -86,7 +95,7 @@ export function waterHudModel(water) {
     label,
     severity: waterSeverity(days, consuming, water.drinkingWater),
     detail: tr('m6bWaterHudSummary', { amount, balance }),
-    title: water.provisional ? `${title}${tr('m6bWaterHudProvisional', { hours: provisionalHours(water) })}` : title,
+    title: water.openingEstimate ? title + ' ' + tr('v2WaterOpening') : water.provisional ? `${title}${tr('m6bWaterHudProvisional', { hours: provisionalHours(water) })}` : title,
   };
 }
 
@@ -153,9 +162,13 @@ export function colonistActivity(sim, colonist) {
   // holdWorkPose): it still reads as that job.
   const job = (colonist.jobId === null || colonist.jobId === undefined ? null : sim.jobs.find((item) => item.id === colonist.jobId))
     ?? (colonist.task === 'working' ? colonist.heldWork ?? null : null);
+  if (colonist.surfaceCrewId != null) return 'outside';
+  if (colonist.activity?.type === 'carryingChild') return 'care';
   if (job) {
     if (job.type === 'dig') return 'dig';
-    if (job.type === 'haul') return 'haul';
+    if (job.type === 'produce') return 'production';
+    if (job.type === 'fit') return 'repair';
+    if (job.type === 'haul' || job.type === 'stockHaul') return 'haul';
     if (['repair', 'machineRepair', 'support', 'lining', 'coating'].includes(job.type)) return 'repair';
     if (['crank', 'manualVentilation'].includes(job.type)) return 'crank';
   }
@@ -186,6 +199,16 @@ export class UI {
     this.demies = new DemiesMoment(game);
     this.buildHud();
     this.root?.addEventListener('click', (event) => this.onHudClick(event));
+    const dismiss = () => {
+      const inventory = this.root?.querySelector('#material-list');
+      if (!inventory || inventory.hidden) return;
+      inventory.hidden = true;
+      this.root.querySelector('[data-stock-toggle]')?.setAttribute('aria-expanded', 'false');
+    };
+    document.addEventListener?.('pointerdown', event => {
+      if (!event.target.closest?.('[data-stock-toggle], #material-list')) dismiss();
+    });
+    document.addEventListener?.('keydown', event => { if (event.key === 'Escape') dismiss(); });
     this.buildOverlayControls();
     this.m4Panels = new M4Panels(game, this);
     this.buildMenu = new BuildMenu(game, this);
@@ -208,20 +231,22 @@ export class UI {
         ${speedButtonsHtml()}
         <button type="button" data-until-veillee ${this.game.sim.veillee ? '' : 'hidden'} title="${veilleeButtonHelp(this.game.sim)}">${tr('veilleeUntil')}</button>
       </div>
+      <button type="button" class="stock-toggle" data-stock-toggle aria-expanded="false" aria-controls="material-list" title="${tr('v2ResourcesHelp')}">${tr('v2Materials')}</button>
       <div class="resource-strip" aria-label="${tr('resources')}">
         ${RESOURCE_KEYS.map((key) => `<div class="resource-chip" data-resource-chip="${key}"><span>${tr(key)}</span><strong data-resource="${key}">${tr('unknown')}</strong></div>`).join('')}
         <div class="resource-chip optional-power"><span>${tr('power')}</span><strong data-value="power">${tr('unknown')}</strong></div>
       </div>
-      <div class="population-block"><span>${tr('population')}</span><strong data-value="population"></strong><small data-value="healthy"></small></div>
+      <button type="button" class="population-block" data-care aria-haspopup="dialog"><span>${tr('population')}</span><strong data-value="population"></strong><small data-value="healthy"></small></button>
       <div class="surface-block demies-block" data-value="surface"></div>
       <div class="hud-stock-stack">
-        <div class="resource-extra" aria-label="${tr('resources')}">${EXTRA_RESOURCE_KEYS.map((key) => `<div class="resource-chip" data-resource-chip="${key}"><span>${tr(key)}</span><strong data-resource="${key}">${tr('unknown')}</strong></div>`).join('')}</div>
+        <div class="resource-extra" id="material-list" hidden aria-label="${tr('resources')}">${EXTRA_RESOURCE_KEYS.map((key) => `<div class="resource-chip"><span>${tr(key)}</span><strong data-stock="${key}">${tr('unknown')}</strong></div>`).join('')}</div>
         <div class="reserve-panel" data-reserve-panel role="group" aria-label="${tr('shelterReserves')}" title="${tr('reserveHelpDetailed', { filterDays: ALERTS.FILTER_YELLOW_FORECAST_DAYS })}"><span class="reserve-title">${tr('shelterReserves')}</span>${RESERVE_KEYS.map((key) => `<button type="button" class="reserve-item" data-reserve="${key}" data-reserve-item="${key}"><span>${tr(key === 'air' ? 'airOverlay' : key)}</span><strong data-reserve-days="${key}">${tr('unknown')}</strong>${RESERVE_DETAILS.has(key) ? `<small class="m6b-water-hud-detail" data-reserve-detail="${key}"></small>` : ''}</button>`).join('')}</div>
         <div class="shelter-alert" data-alert-banner hidden><button type="button" data-alert-entry title="${tr('alertBannerHint')}"></button><button type="button" data-alert-evacuate hidden></button></div>
       </div>
       <div class="colonist-board" role="group" aria-label="${tr('colonistBoard')}" title="${tr('colonistBoardHelp')}">${colonistSlotButtons(Math.max(COLONIST_SLOTS, this.game.sim.colonists.length))}</div>`;
     for (const element of this.root.querySelectorAll('[data-value]')) this.valueNodes[element.dataset.value] = element;
     for (const element of this.root.querySelectorAll('[data-resource]')) this.valueNodes[element.dataset.resource] = element;
+    this.inventoryNodes = [...this.root.querySelectorAll('[data-stock]')];
     this.colonistNodes = [...this.root.querySelectorAll('[data-colonist-id]')];
     this.reserveNodes = Object.fromEntries(RESERVE_KEYS.map((key) => [key, {
       button: this.root.querySelector(`[data-reserve="${key}"]`),
@@ -232,10 +257,21 @@ export class UI {
   }
 
   onHudClick(event) {
+    if (event.target.closest('button[data-care]')) {
+      this.openSurvey('care');
+      return;
+    }
     const veilleeButton = event.target.closest('button[data-until-veillee]');
     if (veilleeButton) {
       if (this.game.sim.veillee?.session) this.m6Panels?.openVeillee?.();
       else if (this.game.untilVeillee?.() === false) this.toast('veilleeUntilBlocked');
+      return;
+    }
+    const stocks = event.target.closest('[data-stock-toggle]');
+    if (stocks) {
+      const inventory = this.root.querySelector('#material-list');
+      inventory.hidden = !inventory.hidden;
+      stocks.setAttribute('aria-expanded', String(!inventory.hidden));
       return;
     }
     const demiesButton = event.target.closest('button[data-demies-toggle]');
@@ -284,11 +320,11 @@ export class UI {
    * `permanent` leaves out the shelter alert banner, which comes and goes with
    * the alerts: the camera only makes room for it once it has stayed. */
   hudClearances() {
-    if (!this.root?.getBoundingClientRect) return { permanent: 0, full: 0 };
+    if (this.observer?.active || !this.root?.getBoundingClientRect) return { permanent: 0, full: 0 };
     const canvasTop = this.game.canvas?.getBoundingClientRect?.().top ?? 0;
     let permanent = this.root.getBoundingClientRect().bottom;
     let full = permanent;
-    const elements = this.root.querySelectorAll('.resource-extra, .reserve-panel, .colonist-board, .shelter-alert, .m5-hud-controls');
+    const elements = this.root.querySelectorAll('.reserve-panel, .colonist-board, .shelter-alert, .m5-hud-controls');
     for (const element of elements) {
       const rect = element.getBoundingClientRect();
       if (element.hidden || rect.width <= 0 || rect.height <= 0) continue;
@@ -303,11 +339,23 @@ export class UI {
     if (!this.debugRoot) return;
     const smaller = tr('m6TextScaleDown');
     const bigger = tr('m6TextScaleUp');
-    this.debugRoot.innerHTML = `<div class="overlay-controls interface-scale-controls" role="group" aria-label="${tr('m6TextScaleGroup')}">
+    this.debugRoot.innerHTML = `<div class="overlay-controls view-buttons">
+      ${trialProfile ? `<button type="button" data-trial-status aria-haspopup="dialog">${tr('trialNow')}</button>` : ''}
+      <button type="button" data-map-home title="${tr('v2HomeHelp')}">${tr('v2Shelter')}</button>
+      <button type="button" data-map-surface title="${tr('v2HatchHelp')}">${tr('v2Surface')}</button>
+    </div><div class="overlay-controls interface-scale-controls" role="group" aria-label="${tr('m6TextScaleGroup')}">
       <span>${tr('m6TextScaleGroup')} <strong data-interface-scale-value></strong></span>
       <button type="button" data-interface-scale-down aria-label="${smaller}" title="${smaller}">A−</button>
       <button type="button" data-interface-scale-up aria-label="${bigger}" title="${bigger}">A+</button>
-    </div><div class="overlay-controls"><button type="button" data-next-overlay title="${tr('nextOverlay')}">${tr('overlays')}</button><select data-overlay aria-label="${tr('overlays')}">${OVERLAYS.map((key) => `<option value="${key}">${tr(key === 'none' ? 'noOverlay' : key === 'air' ? 'airOverlay' : key === 'water' ? 'waterOverlay' : key === 'power' ? 'electricity' : key)}</option>`).join('')}</select></div><pre data-debug hidden></pre>`;
+    </div><div class="overlay-controls"><button type="button" data-observe aria-keyshortcuts="V" title="${tr('watchHelp')}">${tr('watchOpen')}</button><button type="button" data-map-plan aria-haspopup="dialog" aria-keyshortcuts="P" title="${tr('surveyHelp')}">${tr('surveyOpen')}</button><button type="button" data-next-overlay title="${tr('nextOverlay')}">${tr('overlays')}</button><select data-overlay aria-label="${tr('overlays')}">${OVERLAYS.map((key) => `<option value="${key}">${tr(key === 'none' ? 'noOverlay' : key === 'air' ? 'airOverlay' : key === 'water' ? 'waterOverlay' : key === 'power' ? 'electricity' : key)}</option>`).join('')}</select></div><pre data-debug hidden></pre>`;
+    this.debugRoot.querySelector('[data-trial-status]')?.addEventListener('click', () => this.game.challenge?.brief());
+    this.debugRoot.querySelector('[data-observe]')?.addEventListener('click', () => this.openObserver());
+    this.debugRoot.querySelector('[data-map-plan]')?.addEventListener('click', () => this.openSurvey());
+    this.debugRoot.querySelector('[data-map-home]')?.addEventListener('click', () => this.focusShelter());
+    this.debugRoot.querySelector('[data-map-surface]')?.addEventListener('click', () => {
+      this.game.camera.targetZoom = 1;
+      this.game.camera.focusSurface();
+    });
     this.interfaceScaleNodes = {
       value: this.debugRoot.querySelector('[data-interface-scale-value]'),
       down: this.debugRoot.querySelector('[data-interface-scale-down]'),
@@ -327,7 +375,31 @@ export class UI {
     this.overlaySelect = this.debugRoot.querySelector('[data-overlay]');
   }
 
+  openObserver() {
+    this.observer ??= new Observer(this.game);
+    this.observer.open();
+  }
+
+  openSurvey(tab=null) {
+    this.survey ??= new SurveyDialog(this.game);
+    this.survey.open(tab);
+  }
+
+  focusShelter() {
+    const { camera, sim } = this.game;
+    const home = sim.excavations.find(room => room.initial && effectiveRoomType(room) === 'pantry')
+      ?? sim.excavations.find(room => room.initial && room.kind === 'room');
+    if (!home) return;
+    camera.targetZoom = 2;
+    camera.focus(home.x + home.w / 2, home.y + home.h / 2 - camera.hudHeight / (2 * camera.cellSize(camera.targetZoom)));
+  }
+
   refreshInterfaceScale(scale, canReduce, canEnlarge) {
+    const width = globalThis.innerWidth * 100 / scale;
+    const classes = globalThis.document?.documentElement?.classList;
+    classes?.toggle?.('tight', width < 1420);
+    classes?.toggle?.('compact-map', width < 1190);
+    classes?.toggle?.('narrow-map', width < 990);
     // Called at start, on every window resize and on every change of scale.
     this.speedCompact = !speedNamesFit(globalThis.innerWidth, scale);
     this.root?.querySelector?.('.speed-controls')?.classList?.toggle('compact', this.speedCompact);
@@ -361,12 +433,15 @@ export class UI {
 
   refreshDynamic() {
     if (!this.game.sim) return;
+    observeProduction(this.game.sim);
     this.buildMenu?.refreshUndo?.();
     const veilleeButton = this.root?.querySelector?.('[data-until-veillee]');
     if (veilleeButton) {
       veilleeButton.hidden = !this.game.sim.veillee;
       veilleeButton.textContent = tr(this.game.sim.veillee?.session ? 'veilleeOpen' : 'veilleeUntil');
-      veilleeButton.title = veilleeButtonHelp(this.game.sim);
+      const calls = lastDepartures(this.game.sim);
+      veilleeButton.classList?.toggle('last-call', Boolean(calls.length));
+      veilleeButton.title = veilleeButtonHelp(this.game.sim, calls);
     }
     const { sim } = this.game;
     const date = gameDate(sim.tick);
@@ -380,16 +455,31 @@ export class UI {
     }
     // The small line above the date names the current speed (or the pause).
     const speedName = tr(speedStep(this.game.speed)?.nameKey ?? (this.game.speed === 0 ? 'pause' : 'speed'));
-    if (this.valueNodes.speedName && this.valueNodes.speedName.textContent !== speedName) this.valueNodes.speedName.textContent = speedName;
+    const minute = sim.tick % TIME.TICKS_PER_DAY;
+    const two = n => String(n).padStart(2, '0');
+    const time = two(Math.floor(minute / TIME.TICKS_PER_HOUR)) + ':' + two(minute % TIME.TICKS_PER_HOUR);
+    const clock = tr('v2ClockName', { time, speed: speedName });
+    if (this.valueNodes.speedName && this.valueNodes.speedName.textContent !== clock) this.valueNodes.speedName.textContent = clock;
     const totals = resourceTotals(sim);
     const status = resourceStatusModel(sim, totals);
     this.restoreWaterTrend(sim);
-    const water = waterChainModel(sim);
+    const water = waterOutlook(sim);
     this.storeWaterTrend(sim);
     const reserves = reserveStatusModel(sim, totals, water);
     const waterHud = waterHudModel(water);
     if (this.valueNodes.population) this.valueNodes.population.textContent = `${status.population}`;
-    if (this.valueNodes.healthy) this.valueNodes.healthy.textContent = `${status.healthy} ${tr('healthy')}`;
+    if (this.valueNodes.healthy) {
+      this.valueNodes.healthy.textContent = tr(status.care.seen?'surveyCareShort':'surveyCareOk',status.care);
+      const button=this.valueNodes.healthy.closest?.('[data-care]');
+      if(button) {
+        button.classList.toggle('needs-care',status.care.seen>0);
+        const description=tr('surveyCareTitle',status.care);
+        if(button.title!==description) {
+          button.title=description;
+          button.setAttribute('aria-label',description);
+        }
+      }
+    }
     const amounts = {
       food: reserves.food.days,
       water: reserves.water.days,
@@ -400,8 +490,12 @@ export class UI {
       cement: totals.cement ?? 0,
       coal: totals.coal ?? 0,
     };
-    for (const key of EXTRA_RESOURCE_KEYS) amounts[key] = totals[key] ?? 0;
-    for (const key of [...RESOURCE_KEYS, ...EXTRA_RESOURCE_KEYS]) {
+    for (const node of this.inventoryNodes ?? []) {
+      const value = totals[node.dataset.stock] ?? 0;
+      const shown = node.dataset.stock === 'filters' ? filterCount(value).shown : formatNumber(value, true);
+      if (node.textContent !== shown) node.textContent = shown;
+    }
+    for (const key of RESOURCE_KEYS) {
       const node = this.valueNodes[key];
       if (!node) continue;
       const days = ['food', 'water', 'fuel'].includes(key);
@@ -460,7 +554,7 @@ export class UI {
         continue;
       }
       const activity = colonistActivity(this.game.sim, colonist);
-      const activityText = tr(ACTIVITY_KEYS[activity]);
+      const activityText = colonist.task ? residentTask(this.game.sim,colonist) : tr(ACTIVITY_KEYS[activity] ?? 'activityIdle');
       const selected = this.game.selection?.type === 'colonist' && this.game.selection.id === id;
       button.textContent = colonistInitials(colonist.name) || String(id + 1);
       button.dataset.activity = activity;
@@ -578,7 +672,7 @@ export class UI {
     const selectedId = this.game.selection?.type === 'excavation' ? this.game.selection.id : null;
     const selectedExcavation = (this.game.sim.excavations ?? []).find((excavation) => excavation.id === selectedId);
     const chain = water ?? (this.reserveNodes?.water?.button || this.reserveNodes?.filters?.button
-      ? waterChainModel(this.game.sim) : null);
+      ? waterOutlook(this.game.sim) : null);
     const detailed = chain ? { water: waterHudModel(chain), filters: filtersHudModel(chain) } : {};
     for (const key of RESERVE_KEYS) {
       const reserve = reserves[key];
@@ -586,7 +680,7 @@ export class UI {
       if (!nodes?.button || !nodes.days) continue;
       const hud = detailed[key];
       const severity = hud ? hud.severity : reserve.severity;
-      nodes.days.textContent = hud ? hud.label : formatReserveDays(reserve.days);
+      nodes.days.textContent = hud ? hud.label : reserveDaysLabel(reserve.days);
       nodes.button.classList.remove('green', 'yellow', 'red', 'neutral', 'active');
       nodes.button.classList.add(severity);
       // Les filtres ouvrent le calque de l'eau, mais seul le bouton Eau s'allume.
@@ -601,7 +695,11 @@ export class UI {
       } else {
         nodes.button.title = reserve.days === null
           ? tr('reserveNoConsumption', { resource: tr(key === 'air' ? 'airOverlay' : key) })
-          : tr('reserveRemaining', { resource: tr(key === 'air' ? 'airOverlay' : key), days: formatReserveDays(reserve) });
+          : tr('reserveRemaining', { resource: tr(key === 'air' ? 'airOverlay' : key), days: reserveDaysLabel(reserve.days) });
+        const amount = this.game.sim.reserves?.[key]?.amount;
+        if (nodes.detail) nodes.detail.textContent = Number.isFinite(amount)
+          ? tr('v2OnHand', { n: formatNumber(Math.floor(amount), true) }) : '';
+        if (reserve.legacyKit) nodes.button.title += ' ' + tr('v2OldKitReserve');
         if (key === 'food') nodes.button.title += ` ${foodSpoilageText(this.game.sim)}`;
       }
     }
@@ -654,6 +752,7 @@ export class UI {
     if (this.selectionElapsed >= 0.5) {
       this.selectionElapsed %= 0.5;
       this.selectionPanel?.refresh();
+      this.buildMenu?.refreshLive?.();
     }
   }
 
@@ -675,12 +774,12 @@ export class UI {
     this.toastTimer = setTimeout(() => element.classList.remove('visible'), 2600);
   }
 
-  exportSave() {
-    const blob = new Blob([this.game.sim.serialize()], { type: 'application/json' });
+  exportSave(serialized = this.game.sim.serialize(), tick = this.game.sim.tick) {
+    const blob = new Blob([serialized], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = tr('saveFile', gameDate(this.game.sim.tick));
+    link.download = tr('saveFile', gameDate(tick));
     document.body.append(link);
     link.click();
     link.remove();

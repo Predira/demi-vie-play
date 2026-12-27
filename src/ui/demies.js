@@ -4,8 +4,13 @@ import { DEMIES } from '../data/demies.js';
 import { ALERT_SPEED } from '../data/speeds.js';
 import { getLanguage, tr } from '../data/strings.fr.js';
 import { demieDates, demieProgress, firstDeathlessDeparture } from '../sim/demies.js';
+import { baseRadiationRate, hotspotAt } from '../sim/radiation.js';
+import { EXODUS, RADIATION } from '../data/surface.js';
+import { SUPPLY_FORECAST_DAYS } from '../data/v2Exodus.js';
+import { firstSupplyWindow } from '../sim/v2Exodus.js';
 import { calendarDate } from './models.js';
 import { formatNumber } from './tooltips.js';
+import { dateLabel } from './v2Exodus.js';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -13,25 +18,51 @@ const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character
 
 const departures = new WeakMap();
 
-/** The costly projection is read at most once per day, per game object. */
+/** Only future midnights are stable within a day. Today's possible
+ * departure depends on the exact minute and is rechecked separately. */
 export function departureOutlook(sim) {
   const day = Math.floor(sim.tick / TIME.TICKS_PER_DAY);
+  const key = [day, sim.radiation?.selectedX, sim.radiation?.safeThreshold,
+    ...Object.keys(EXODUS.KIT_REQUIREMENTS).map((name) => sim.exodus?.kit?.[name]), ...sim.colonists.filter((person) =>
+      person.health > 0 && !person.dead).map((person) => person.id)].join('/');
+  const tomorrow = (day + 1) * TIME.TICKS_PER_DAY;
   let cached = departures.get(sim);
-  if (!cached || cached.day !== day) {
-    cached = { day, x: sim.radiation?.selectedX, value: firstDeathlessDeparture(sim) };
+  if (!cached || cached.key !== key) {
+    const value = firstDeathlessDeparture(sim, { startTick: tomorrow });
+    const window = firstSupplyWindow(sim, value.kit, {
+      startTick: tomorrow, endTick: (day + SUPPLY_FORECAST_DAYS) * TIME.TICKS_PER_DAY,
+    });
+    cached = { key, value, window };
     departures.set(sim, cached);
   }
-  return { ...cached.value, x: cached.x };
+  if (cached.at !== sim.tick) {
+    const now = firstDeathlessDeparture(sim, { endTick: sim.tick });
+    const today = firstSupplyWindow(sim, now.kit, { endTick: sim.tick });
+    const choice = now.tick === null && sim.tick < demieDates().at(-1).tick ? cached.value : now;
+    const window = !today ? cached.window : {
+      tick: sim.tick, throughTick: cached.window?.tick === tomorrow ? cached.window.throughTick : sim.tick,
+    };
+    cached.at = sim.tick;
+    cached.outlook = { ...choice, searchEndTick: Math.max(sim.tick, demieDates().at(-1).tick),
+      x: sim.radiation?.selectedX, window };
+  }
+  return { ...cached.outlook };
 }
 
-export function departureLines(sim, language = getLanguage()) {
-  const dates = demieDates(sim);
+export function departureLines(sim, language = getLanguage(), progress = demieProgress(sim)) {
   const outlook = departureOutlook(sim);
   const t = (key, values = {}) => tr(key, values, language);
-  const habitable = t('demiesOutsideDate', { date: t('date', calendarDate(dates.at(-1).tick)) });
-  const earlier = outlook.tick !== null && outlook.tick < dates.at(-1).tick;
-  const departure = earlier ? t('demiesDepartureDate', { date: t('date', calendarDate(outlook.tick)) }) : '';
-  return { habitable, departure, context: t('demiesDepartureContext', { x: outlook.x }), outlook };
+  const date = (tick) => t('date', calendarDate(tick));
+  const x = outlook.x;
+  const threshold = sim.radiation?.safeThreshold ?? RADIATION.SAFE_RATE;
+  const reachesThreshold = baseRadiationRate(progress.safeTick) * hotspotAt(sim, x) <= threshold;
+  const habitable = reachesThreshold ? t('exoLocalDate', { x, date: date(progress.safeTick) })
+    : t('exoBeyond', { x });
+  const departure = outlook.window ? t('exoDateCovered', { date: dateLabel(outlook.window.tick, language) })
+    : t('exoDateNone', { days: SUPPLY_FORECAST_DAYS });
+  const lucky = outlook.tick !== null && (!outlook.window || outlook.tick < outlook.window.tick)
+    ? t('exoDateLucky', { date: dateLabel(outlook.tick, language) }) : '';
+  return { habitable, departure, lucky, context: t('exoEstimate'), outlook };
 }
 
 export function demieCountdown(progress, language = getLanguage()) {
@@ -46,12 +77,13 @@ export function demieCountdown(progress, language = getLanguage()) {
 
 export function demiesHudView(sim, language = getLanguage()) {
   const progress = demieProgress(sim);
-  const lines = departureLines(sim, language);
+  const lines = departureLines(sim, language, progress);
   const t = (key, values = {}) => tr(key, values, language);
   const explanation = t('demiesDivided', { factor: formatNumber(progress.divisionFactor, true, language) });
   const dates = progress.dates.filter((date) => date.number > progress.count)
     .map((date) => t('demiesDate', { number: date.number, date: t('date', calendarDate(date.tick)) }));
-  const details = [explanation, ...dates, lines.habitable, lines.departure, lines.context, t('demiesMilestoneContext')].filter(Boolean);
+  const details = [lines.departure, lines.lucky, lines.context, lines.habitable, explanation, ...dates,
+    t('demiesMilestoneContext')].filter(Boolean);
   const dose = sim.radiation?.surfaceDose;
   const rate = Number.isFinite(dose) ? `${formatNumber(dose >= 1 ? Math.round(dose * 10) / 10 : dose, false, language)} mSv/h` : t('unknown');
   return { progress, rate, title: t('demiesTitle'), countdown: demieCountdown(progress, language),

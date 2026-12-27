@@ -20,3 +20,7 @@ export const SUPPORT_PROPS = Object.freeze({
   metal: { cost: { metal: 2 } },
   concrete: { cost: { cement: 3 } },
 });
+
+// In one drawing, compare a single post with a pair straddling a weak span.
+// The search bound limits computation only. All columns remain selectable.
+export const SHORING = Object.freeze({ MAX_POSTS: 2, SEARCH_COLUMNS: 14 });

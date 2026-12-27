@@ -151,7 +151,10 @@ function cachedRoomLayers(c,type,w,h,cellPx,o,enabled,rasterTransform) {
   }
   // Reception, memories, beds and furniture damage belong to the retained drawing.
   // Water and room cracks are composited live after it and never enter this key.
-  const key=JSON.stringify([typeof type==='string'?type:'',w,h,cellPx,pw,ph,o.seed,o.lit,o.powered,o.glow,o.backWall,o.bedCount,
+  // Match the destination rasterizer. Chrome can snap thin strokes to
+  // different pixels in a GPU layer copied to a CPU-backed drawing surface.
+  const readback='getContextAttributes' in c && c.getContextAttributes?.()?.willReadFrequently===true;
+  const key=JSON.stringify([readback,typeof type==='string'?type:'',w,h,cellPx,pw,ph,o.seed,o.lit,o.powered,o.glow,o.backWall,o.bedCount,
     frozen?furnitureDamageKey(type,o):null,type==='radio'?o.receiving:null,type==='ossuary'?o.souvenirs:null,
     frozen?furnitureReserveKey(type,o):null]);
   let entry=roomLayerCache.get(key);
@@ -165,7 +168,8 @@ function cachedRoomLayers(c,type,w,h,cellPx,o,enabled,rasterTransform) {
   }
   const back=layerCanvas(pw,ph),front=frozen?null:layerCanvas(pw,ph);
   let bc,fc;
-  try {bc=back?.getContext('2d');fc=front?.getContext('2d');}catch { /* Direct rendering still works if offscreen contexts are refused. */ }
+  const contextOptions=readback?{willReadFrequently:true}:undefined;
+  try {bc=back?.getContext('2d',contextOptions);fc=front?.getContext('2d',contextOptions);}catch { /* Direct rendering still works if offscreen contexts are refused. */ }
   if(!bc||(!frozen&&!fc)) {
     if(back){back.width=0;back.height=0;}if(front){front.width=0;front.height=0;}
     roomLayerStats.bypasses++;return null;

@@ -2,6 +2,8 @@ import { AIR, ALERTS, HEAT, NEEDS, TIME, WATER, WORLD } from '../data/balance.js
 import { MATERIAL } from '../data/materials.js';
 import { foodInputsPerDay, ROOM_DEFS } from '../data/rooms.js';
 import { WEATHER } from '../data/surface.js';
+import { RESERVE_FORECAST } from '../data/v2Reserves.js';
+import { dailyOutputFactor } from './roomRates.js';
 import { lawMultiplier } from './laws.js';
 import { consumptionFactor } from './people.js';
 import { researchEffect } from './research.js';
@@ -10,6 +12,7 @@ import { shallowWaterContaminated, wellOutlook } from './water.js';
 import { aquiferContact, currentWaterTableDepth } from './groundwater.js';
 import { excavationCells } from './excavation.js';
 import { starvingWorkFactor } from './condition.js';
+import { forecastFilterSupply, openingReserveWindow, waterAdvice } from './v2Reserves.js';
 
 const WATER_STATION_TYPES = new Set(['well', 'filterPlant', 'recycler', 'decon', 'pump', 'cistern']);
 
@@ -62,8 +65,7 @@ function stationModel(sim, excavation) {
   else if (status === 'active' && definition.inputResource && amount(stock?.resources?.[definition.inputResource]) <= 0) status = 'noInput';
   else if (status === 'active' && excavation.roomType === 'filterPlant' && amount(stock?.resources?.filters) <= 0) status = 'noFilters';
   const active = status === 'active';
-  const yieldFactor = excavation.roomType === 'recycler' ? researchEffect(sim, 'recyclerFactor', 1)
-    : excavation.roomType === 'decon' ? researchEffect(sim, 'deconFactor', 1) : 1;
+  const yieldFactor = dailyOutputFactor(sim, excavation);
   const capacityPerDay = excavation.roomType === 'pump'
     ? amount(definition.pumpUnitsPerHour) * TIME.TICKS_PER_DAY / TIME.TICKS_PER_HOUR
     : amount(definition.waterPerDay) * yieldFactor;
@@ -637,6 +639,51 @@ export function waterChainModel(sim) {
   };
 }
 
+// Read-only forecast for the HUD, build menu and water panel. Keep the
+// original station model and all saved rates intact for replays and alerts.
+export function waterOutlook(sim) {
+  const raw = waterChainModel(sim);
+  // Snapshots without a reserve timeline expose nominal station rates only.
+  if (!sim.reserveHistory?.length) return { ...raw, openingEstimate: false, adviceKey: null, adviceParams: {} };
+  const model = forecastFilterSupply(sim, raw);
+  const openingEstimate = openingReserveWindow(model.tick);
+  const drinkingPerDay = model.drinkingPerDay * RESERVE_FORECAST.DRINKS_PER_CYCLE / RESERVE_FORECAST.CYCLE_DAYS;
+  const netBalancePerDay = model.cleanProductionPerDay - drinkingPerDay;
+  const outlook = {
+    ...model,
+    openingEstimate,
+    drinkingPerDay,
+    drinkingReserveDaysGross: drinkingPerDay > 0 ? model.drinkingWater / drinkingPerDay : null,
+    netBalancePerDay,
+    depletionTickFromNetBalance: netBalancePerDay < 0
+      ? Math.ceil(model.tick + model.drinkingWater / -netBalancePerDay * TIME.TICKS_PER_DAY) : null,
+  };
+
+  // A plant can stop while its last two days of output still make the
+  // balance positive. Apply the same immediate cutoff as the depletion date.
+  const stopped = model.filtrationRealPerDay > 0 && model.filtrationStopTick === model.tick;
+  if (openingEstimate || stopped || !model.measured) {
+    const production = model.cleanProductionRealPerDay - (stopped ? model.filtrationRealPerDay : 0);
+    const consumption = openingEstimate || !model.measured
+      ? drinkingPerDay + model.cropWaterPerDay : model.cleanConsumptionPerDay;
+    outlook.measured = false;
+    outlook.measuredHours = null;
+    outlook.provisional = false;
+    outlook.cleanProductionRealPerDay = production;
+    outlook.cleanConsumptionPerDay = consumption;
+    outlook.cleanNetPerDay = production - consumption;
+  }
+  if (!outlook.measured || model.dirtySupplyDays !== undefined) {
+    const stock = model.measured ? sim.reserves.water.amount : model.drinkingWater;
+    const cutoff = model.dirtySupplyDays ?? model.filterDaysAtRealRate;
+    const days = outlook.cleanConsumptionPerDay > 0 || drinkingPerDay > 0
+      ? cleanWaterDepletionDays(stock, outlook.cleanNetPerDay, cutoff, stopped ? 0 : model.filtrationRealPerDay) : null;
+    outlook.cleanReserveDays = days;
+    outlook.cleanDepletionTick = days === null ? null : Math.ceil(model.tick + days * TIME.TICKS_PER_DAY);
+  }
+  return Object.assign(outlook, waterAdvice(outlook));
+}
+
 export function previewTouchesSand(world, order) {
   for (const point of previewExcavationCells(world, order)) {
     for (const [x, y] of [[point.x, point.y], [point.x - 1, point.y], [point.x + 1, point.y],
@@ -659,10 +706,22 @@ function previewExcavationCells(world, order) {
   return excavationCells({ ...order, x, y, w, h }).filter((point) => world.inBounds(point.x, point.y));
 }
 
-function previewAquiferContact(world, order, depth, cells = previewExcavationCells(world, order)) {
+// A planned access shaft can remove the last water-bearing neighbour of a
+// room before either excavation starts. Do not promise that rock twice.
+export function plannedAquiferCuts(sim) {
+  const removed = new Set();
+  for (const room of sim.excavations ?? []) {
+    if (room.state !== 'planned' && room.state !== 'digging') continue;
+    for (const index of room.cells ?? []) removed.add(index);
+  }
+  return removed;
+}
+
+function previewAquiferContact(world, order, depth, removed = new Set(), visibleOnly = false) {
   const contacts = [];
   if (!world) return contacts;
-  const removed = new Set(cells.map(({ x, y }) => world.index(x, y)));
+  const cells = previewExcavationCells(world, order);
+  for (const { x, y } of cells) removed.add(world.index(x, y));
   const visited = new Set();
   for (const point of cells) {
     for (const [x, y] of [[point.x - 1, point.y], [point.x + 1, point.y],
@@ -670,7 +729,7 @@ function previewAquiferContact(world, order, depth, cells = previewExcavationCel
       if (!world.inBounds(x, y)) continue;
       const index = world.index(x, y);
       // Only surviving, orthogonally adjacent rock can feed the future well.
-      if (removed.has(index) || visited.has(index)) continue;
+      if (removed.has(index) || visited.has(index) || (visibleOnly && !world.isVisible(x,y))) continue;
       visited.add(index);
       if (aquiferContact(world, x, y, depth)) contacts.push({ x, y, material: world.material(x, y) });
     }
@@ -678,22 +737,26 @@ function previewAquiferContact(world, order, depth, cells = previewExcavationCel
   return contacts;
 }
 
-function previewClayProtection(world, cells) {
-  const removed = new Set(cells.map(({ x, y }) => world.index(x, y)));
+function previewClayProtection(world, removed, visibleOnly) {
   const columns = new Map();
   // This projection is local to the preview. It never mutates terrain or sim caches.
   return (x, y) => {
     if (!columns.has(x)) {
-      let run = 0;
-      let shieldBottom = Infinity;
+      let run = 0, possible = 0;
+      let shield = Infinity, uncertain = Infinity;
       for (let yy = WORLD.SURFACE_Y; yy < world.height; yy += 1) {
-        run = !removed.has(world.index(x, yy)) && world.isSolid(x, yy)
-          && world.material(x, yy) === MATERIAL.CLAY ? run + 1 : 0;
-        if (run >= WATER.CLAY_SHIELD_METERS) { shieldBottom = yy; break; }
+        const intact = !removed.has(world.index(x, yy));
+        const unknown = intact && visibleOnly && !world.isVisible(x, yy);
+        const clay = intact && !unknown && world.isSolid(x, yy) && world.material(x, yy) === MATERIAL.CLAY;
+        run = clay ? run + 1 : 0;
+        possible = clay || unknown ? possible + 1 : 0;
+        if (possible >= WATER.CLAY_SHIELD_METERS) uncertain = Math.min(uncertain, yy);
+        if (run >= WATER.CLAY_SHIELD_METERS) { shield = yy; break; }
       }
-      columns.set(x, shieldBottom);
+      columns.set(x, { shield, uncertain });
     }
-    return y > columns.get(x);
+    const { shield, uncertain } = columns.get(x);
+    return y > shield ? true : y > uncertain ? null : false;
   };
 }
 
@@ -702,30 +765,60 @@ function previewClayProtection(world, cells) {
  * devenait radioactif six jours plus tard, sans que rien ne l'ait annoncé.
  * Lecture seule : { key, params } ou null.
  */
-export function aquiferPreviewHint(sim, order) {
+export function aquiferPreviewHint(sim, order, options) {
+  const preview = aquiferPreview(sim, order, options);
+  if (!preview) return null;
+  const risk = preview.unshielded;
+  if (risk?.key === 'm6bAquiferRadioactive') return {key:'v2ShieldNow',params:risk.params};
+  if (risk?.key === 'm6bAquiferSoon') return {key:'v2ShieldSoon',params:risk.params};
+  return {key:preview.key,params:preview.params};
+}
+
+// Share the planned footprint, projected clay shield and contact quality
+// between the text and the map. Renderers only use surveyed contacts.
+export function aquiferPreview(sim, order, { visibleOnly = false } = {}) {
   if (!sim?.world) return null;
-  const cells = previewExcavationCells(sim.world, order);
-  const contacts = previewAquiferContact(sim.world, order, currentWaterTableDepth(sim), cells);
-  const protectedAfterDigging = previewClayProtection(sim.world, cells);
-  const params = { depth: WATER.CONTAMINATED_DEPTH };
+  const removed = plannedAquiferCuts(sim);
+  const rock = previewAquiferContact(sim.world, order, currentWaterTableDepth(sim), removed, visibleOnly);
+  const covered = previewClayProtection(sim.world, removed, visibleOnly);
+  const contacts = [];
+  for (const point of rock) {
+    const { x, y, material } = point;
+    const safe = material === MATERIAL.SANDSTONE || y - WORLD.SURFACE_Y >= WATER.CONTAMINATED_DEPTH || covered(x, y);
+    // Omit x here: the projected cover replaces the world's current one.
+    contacts.push({ ...point, protected: safe === true, radioactive: safe === false && shallowWaterContaminated(sim, y),
+      ...(safe === null ? { uncertain: true } : {}) });
+  }
   if (!contacts.length) return null;
-  const exposed = contacts.filter(({ x, y, material }) => material !== MATERIAL.SANDSTONE
-    && !protectedAfterDigging(x, y) && y - WORLD.SURFACE_Y < WATER.CONTAMINATED_DEPTH);
-  // The projected clay cover was checked above; ignore the cover that digging removes.
-  if (exposed.some(({ y }) => shallowWaterContaminated(sim, y))) {
-    return { key: 'm6bAquiferRadioactive', params };
+  const survey = forecastContacts(sim, contacts);
+  if (!contacts.some(point => point.uncertain) || survey.key === 'm6bAquiferRadioactive') return survey;
+  // A known depth still gives a worst case while the clay column is hidden.
+  // Never query its geology or show a definite diagnosis in the survey.
+  const unshielded = forecastContacts(sim, contacts.map(point => point.uncertain
+    ? {...point, radioactive:shallowWaterContaminated(sim, point.y)} : point), true);
+  if (unshielded.key === 'm6bAquiferRadioactive' ||
+      (unshielded.key === 'm6bAquiferSoon' && unshielded.params.days < (survey.params.days ?? Infinity))) {
+    survey.unshielded = unshielded;
+  }
+  return survey;
+}
+
+function forecastContacts(sim, contacts, assumeExposed = false) {
+  const params = { depth: WATER.CONTAMINATED_DEPTH };
+  if (contacts.some((point) => point.radioactive)) return { key: 'm6bAquiferRadioactive', params, contacts };
+  const exposed = contacts.filter((point) => !point.protected && (assumeExposed || !point.uncertain));
+  if (!exposed.length && contacts.some(point => point.uncertain)) {
+    return { key: 'v2UnknownShield', params, contacts };
   }
   if (exposed.length && sim.tick < HEAT.NUCLEAR_WINTER_DAYS * TIME.TICKS_PER_DAY) {
     const depth = Math.min(...exposed.map(({ y }) => y - WORLD.SURFACE_Y));
-    const tick = Math.ceil(depth / WATER.FALLOUT_DESCENT_PER_DAY * TIME.TICKS_PER_DAY);
+    // The front must pass the contact. At equality it is still clean.
+    const tick = Math.floor(depth / WATER.FALLOUT_DESCENT_PER_DAY * TIME.TICKS_PER_DAY) + 1;
     if (tick > sim.tick && tick < HEAT.NUCLEAR_WINTER_DAYS * TIME.TICKS_PER_DAY) {
-      return { key: 'm6bAquiferSoon', params: { ...params, days: Math.max(1, Math.round((tick - sim.tick) / TIME.TICKS_PER_DAY)) } };
+      return { key: 'm6bAquiferSoon', params: { ...params, days: Math.max(1, Math.round((tick - sim.tick) / TIME.TICKS_PER_DAY)) }, contacts };
     }
   }
-  if (contacts.every(({ material }) => material === MATERIAL.SANDSTONE)) return { key: 'm6bAquiferSandstone', params };
-  if (contacts.every(({ y }) => y - WORLD.SURFACE_Y >= WATER.CONTAMINATED_DEPTH)) return { key: 'm6bAquiferDeep', params };
-  if (contacts.every(({ x, y, material }) => material === MATERIAL.SANDSTONE || protectedAfterDigging(x, y))) {
-    return { key: 'm6bAquiferProtected', params };
-  }
-  return { key: 'm6bAquiferPossible', params };
+  if (contacts.every(({ material }) => material === MATERIAL.SANDSTONE)) return { key: 'm6bAquiferSandstone', params, contacts };
+  if (contacts.every(({ y }) => y - WORLD.SURFACE_Y >= WATER.CONTAMINATED_DEPTH)) return { key: 'm6bAquiferDeep', params, contacts };
+  return { key: exposed.length ? 'm6bAquiferPossible' : 'm6bAquiferProtected', params, contacts };
 }

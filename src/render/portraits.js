@@ -48,7 +48,8 @@ export function colonistArtJob(sim, colonist) {
     ?? (colonist?.task === 'working' ? colonist?.heldWork : null);
   const room = sim?.excavation?.(job?.excavationId) ?? sim?.excavations?.find((candidate) => candidate.id === job?.excavationId);
   if (job) return JOBS[job.type] ?? ROOM_JOBS[room?.roomType ?? job.roomType] ?? 'tech';
-  if (colonist?.task === 'caring') return 'medic';
+  // "caring" is the patient receiving care. Only the worker gets the uniform.
+  if (colonist?.task === 'caring') return 'none';
   if (colonist?.carrying) return 'hauler';
   if (['working', 'clearing'].includes(colonist?.task)) return 'digger';
   if (['crank', 'repairing'].includes(colonist?.task)) return 'tech';

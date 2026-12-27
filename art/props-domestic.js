@@ -410,11 +410,17 @@ function hospitalBed(c,x,floor,w,seed) {
   ellipse(c,x+w-.08,floor-.04,.08,.08,P.ink,P.metalLight,.018);
 }
 
-function infirmary(c,w,h,o) {
-  c.save(); const floor=h-.13, count=Math.max(1,Math.floor((w-.9)/2.9));
+// The occupied beds use the same mattress, headboard and aisle coordinates.
+export function infirmaryLayout(w,h) {
+  const count=Math.max(1,Math.floor((w-.9)/2.9));
   const bw=Math.min(2.3,(w-.9)/count-.2), gap=(w-count*bw)/(count+1);
-  for(let i=0;i<count;i++) {
-    const x=gap+i*(bw+gap);
+  return { floor:h-.13, bw, beds:Array.from({length:count},(_,i)=>gap+i*(bw+gap)) };
+}
+
+function infirmary(c,w,h,o) {
+  c.save(); const {floor,bw,beds}=infirmaryLayout(w,h);
+  for(let i=0;i<beds.length;i++) {
+    const x=beds[i];
     hospitalBed(c,x,floor,bw,(o.seed||0)+i*13);
     const pole=x+bw-.26;
     line(c,[pole,floor-.1,pole,Math.max(.65,floor-2.5),pole-.33,Math.max(.65,floor-2.5)],P.metalLight,.045);

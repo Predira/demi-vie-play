@@ -1,0 +1,120 @@
+/* The plan takes the selection's berth only during a stroke. Pointer capture
+   and clicks continue through it, including on the large-text settings. */
+#game-shell:has(#preview-panel.visible) #selection-panel { visibility: hidden; pointer-events: none; }
+#preview-panel { pointer-events: none; }
+#preview-panel.visible {
+  inset: 116px 12px auto auto;
+  width: 310px;
+  min-width: 0;
+  max-height: calc(100% - 150px);
+  overflow: hidden;
+  transform: none;
+  padding: 12px 13px;
+  color: var(--text-soft);
+}
+#preview-panel.visible.dig-clear-right,
+#selection-panel.dig-clear-right:has([data-dig-forecast="site"]) {
+  right: auto;
+  left: 291px;
+}
+.dig-reading, .dig-impact {
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.dig-title, .dig-load > div:first-child, .dig-progress > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.dig-title {
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .075em;
+}
+.dig-title span { font-size: 12px; color: var(--text); letter-spacing: .02em; text-transform: none; }
+.dig-load { margin: 7px 0 6px; }
+.dig-load.red, .dig-line.red { color: var(--danger-text); }
+.dig-load strong { font-size: 14px; }
+.dig-load b { font-size: 13px; font-weight: 600; }
+.dig-scale {
+  position: relative;
+  height: 6px;
+  margin: 7px 2px 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right,
+    var(--safe) 0 var(--warn), var(--panel-deep) var(--warn) calc(var(--warn) + 2px),
+    var(--warning) calc(var(--warn) + 2px) var(--fail), var(--panel-deep) var(--fail) calc(var(--fail) + 2px),
+    var(--danger) calc(var(--fail) + 2px) 100%);
+}
+.dig-scale::before {
+  content: "";
+  position: absolute;
+  left: var(--mark);
+  top: -3px;
+  bottom: -3px;
+  width: 4px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--bg);
+}
+.dig-reading small { font-size: 11px; color: var(--text-muted); }
+.dig-line { margin: 3px 0; }
+.dig-span, .dig-trim { color: var(--text); font-weight: 600; }
+.dig-logistics { border-top: 1px solid var(--line); margin-top: 7px; padding-top: 4px; }
+.dig-pending { color: var(--accent-strong); }
+.dig-progress { margin: 8px 0 12px; }
+.dig-progress span { color: var(--text-muted); }
+.dig-progress .meter i { background: var(--accent); }
+.dig-option {
+  padding: 5px 8px;
+  margin-top: 8px;
+  background: var(--safe-wash);
+  border-left: 2px solid var(--safe);
+  color: var(--text);
+}
+.dig-option .dig-secondary { font-size: 11px; color: var(--text-soft); }
+.dig-order-prop {
+  width: 100%;
+  min-height: 36px;
+  margin: 5px 0;
+  border-color: var(--safe);
+  background: var(--safe-wash);
+  color: var(--accent-strong);
+  font-size: 12px;
+}
+.dig-reading .preview-support, #preview-panel .dig-reading .preview-support, .dig-impact {
+  padding: 4px 7px;
+  font-size: 11px;
+  line-height: 1.32;
+  margin: 5px 0;
+  color: var(--text);
+  background: var(--safe-wash);
+  border-left: 2px solid var(--safe);
+}
+.dig-reading .preview-support.yellow, #preview-panel .dig-reading .preview-support.yellow,
+.dig-impact.yellow { border-color: var(--warning); background: var(--warning-wash); }
+.dig-reading .preview-support.red, #preview-panel .dig-reading .preview-support.red,
+.dig-impact.red { border-color: var(--danger); background: var(--danger-wash); }
+.dig-survey { margin-top: 7px; font-size: 11px; }
+.dig-survey .m6-geologist {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-soft);
+  margin: 6px 0 2px;
+}
+.dig-survey .m6b-aquifer-hint { padding: 4px 7px; margin: 4px 0; }
+@media (max-height: 780px) {
+  #preview-panel.visible { padding: 9px 11px; }
+  #preview-panel .dig-reading { font-size: 11px; line-height: 1.28; }
+  #preview-panel .dig-line { margin: 2px 0; }
+  #preview-panel .dig-option, #preview-panel .dig-logistics { margin-top: 5px; padding-block: 3px; }
+}

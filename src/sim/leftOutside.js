@@ -9,6 +9,18 @@ export function outsideItem(sim, id) {
   return sim.leftOutside?.items.find((candidate) => candidate.id === id) ?? null;
 }
 
+// At the deadline the opportunity is already gone, including on the tick
+// a crew would arrive. Share the strict boundary with previews and reminders.
+export function outsideTiming(sim, item, durationTicks = null) {
+  const definition = LEFT_OUTSIDE_ITEMS.find(d => d.id === item?.id);
+  const duration = durationTicks ?? Math.round((definition?.durationHours ?? Infinity)
+    * (sim.m5?.calendar?.durationFactor ?? 1) * TIME.TICKS_PER_HOUR);
+  const available = item?.status === 'available' && sim.tick < item.deadlineTick;
+  const lastTick = (item?.deadlineTick ?? -Infinity) - duration - 1;
+  return { available, lastTick, fetchable:available && sim.tick <= lastTick,
+    tomorrowLost:sim.tick + TIME.TICKS_PER_DAY > lastTick };
+}
+
 export function outsideDefinition(sim, id) {
   const definition = LEFT_OUTSIDE_ITEMS.find((candidate) => candidate.id === id);
   if (!definition || !outsideItem(sim, id)) return null;

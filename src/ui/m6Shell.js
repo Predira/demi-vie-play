@@ -3,6 +3,7 @@ import { DEFAULT_SPEED } from '../data/speeds.js';
 import { getLanguage, setLanguage, tr } from '../data/strings.fr.js';
 import { Sim } from '../sim/sim.js';
 import { OpeningSequence } from './opening.js';
+import { trialProfile } from './shelterStore.js';
 
 export const DEFAULT_OPTIONS = DEFAULT_M6_OPTIONS;
 
@@ -147,14 +148,19 @@ export function titleMarkup(model = {}) {
   return `<div class="m6-title-layout" data-m6-title-main ${credits ? 'hidden' : ''}>
     <canvas class="title-scene" data-art="drawTitleScene" aria-hidden="true"></canvas>
     <div class="m6-title-content">
+      <div class="edition-kicker"><span aria-hidden="true"></span>${escapeHtml(tr('editionTitle'))}</div>
       <canvas class="title-logo" data-art="drawLogo" role="img" aria-label="${escapeHtml(tr('m6TitleLogo'))}"></canvas>
-      <h1>${escapeHtml(tr('m6Title'))}</h1><p>${escapeHtml(tr('m6Subtitle'))}</p>
+      <h1>${escapeHtml(tr('m6Title'))}</h1><p class="edition-promise">${escapeHtml(tr('titlePromise'))}</p>
+      <div class="edition-seed">
       <label class="m6-seed-label">${escapeHtml(tr('m6SeedLabel'))}<input type="text" inputmode="numeric" data-m6-seed value="${escapeHtml(seed)}" aria-label="${escapeHtml(tr('m6SeedLabel'))}"></label>
       <button type="button" data-m6-action="randomSeed">${escapeHtml(tr('m6RandomSeed'))}</button>
+      </div>
       <div class="m6-title-actions">
         <button type="button" class="primary" data-m6-action="newGame">${escapeHtml(tr('m6NewGame'))}</button>
-        ${hasSave ? `<button type="button" data-m6-action="continue">${escapeHtml(tr('m6Continue'))}</button>` : ''}
+        ${hasSave ? `<button type="button" data-m6-action="continue">${escapeHtml(tr(model.recovery ? 'shelterContinue' : 'm6Continue'))}</button>` : ''}
+        <button type="button" data-m6-action="challenges" aria-haspopup="dialog">${escapeHtml(tr('trialMenu'))}</button>
         <button type="button" data-m6-action="options">${escapeHtml(tr('m6Options'))}</button>
+        <button type="button" data-m6-action="shelters" aria-haspopup="dialog">${escapeHtml(tr('shelters'))}</button>
         <button type="button" data-m6-action="credits">${escapeHtml(tr('m6Credits'))}</button>
       </div>
     </div>
@@ -200,6 +206,7 @@ function pauseMarkup() {
     <h2>${escapeHtml(tr('m6PauseTitle'))}</h2>
     <button type="button" class="primary" data-m6-action="resume">${escapeHtml(tr('m6Resume'))}</button>
     <button type="button" data-m6-action="save">${escapeHtml(tr('m6Save'))}</button>
+    <button type="button" data-m6-action="shelters" aria-haspopup="dialog">${escapeHtml(tr('shelters'))}</button>
     <button type="button" data-m6-action="options">${escapeHtml(tr('m6Options'))}</button>
     <button type="button" data-m6-action="quit">${escapeHtml(tr('m6Quit'))}</button>
   </section>`;
@@ -317,6 +324,8 @@ export class M6Shell {
   }
 
   hasSave() {
+    if (this.game.shelters?.recovery) return true;
+    if (trialProfile) return false;
     const target = this.storage === undefined ? defaultStorage() : this.storage;
     try {
       const saved = target?.getItem(M6.SAVE_KEY);
@@ -343,6 +352,16 @@ export class M6Shell {
     this.refresh();
   }
 
+  continueColony() {
+    this.hideTitle();
+    // Never inherit a fast-forward speed from the previously open colony.
+    this.previousSpeed = this.game.previousSpeed = DEFAULT_SPEED;
+    this.setSpeed(this.game.loadedPaused ? 0 : DEFAULT_SPEED);
+    this.game.ui?.focusShelter?.();
+    this.game.canvas?.focus?.();
+    if (this.game.loadedPaused) this.game.ui?.toast?.('shelterLoadedPaused');
+  }
+
   hideTitle() {
     this.closeOpening();
     this.titleVisible = false;
@@ -354,6 +373,9 @@ export class M6Shell {
   openPause() {
     if (this.titleVisible || this.game.sim?.exodus?.result) return false;
     this.previousSpeed = this.game.speed > 0 ? this.game.speed : this.game.previousSpeed || this.previousSpeed || DEFAULT_SPEED;
+    // Respect a pause chosen by the player. A clock stop at a meeting,
+    // on the other hand, offers the same resume speed as Space.
+    this.wasStopped = this.game.speed === 0 && !this.game.veilleeClock?.stoppedAtMeeting?.();
     this.setSpeed(0);
     this.pauseVisible = true;
     this.optionsVisible = false;
@@ -367,7 +389,8 @@ export class M6Shell {
     if (this.titleVisible || this.game.sim?.exodus?.result) return false;
     this.pauseVisible = false;
     this.optionsVisible = false;
-    this.setSpeed(this.previousSpeed || this.game.previousSpeed || DEFAULT_SPEED);
+    this.setSpeed(this.wasStopped ? 0 : this.previousSpeed || this.game.previousSpeed || DEFAULT_SPEED);
+    this.wasStopped = false;
     this.refresh();
     return true;
   }
@@ -429,10 +452,11 @@ export class M6Shell {
       this.creditsOpen = false;
     }
     if (this.titleRoot) {
-      const signature = JSON.stringify([this.seed, this.storyteller, this.hasSave(), this.creditsOpen]);
+      const recovery = Boolean(this.game.shelters?.recovery);
+      const signature = JSON.stringify([this.seed, this.storyteller, this.hasSave(), this.creditsOpen, recovery]);
       if (signature !== this.titleSignature) {
         this.titleRoot.innerHTML = titleMarkup({
-          seed: this.seed, storyteller: this.storyteller, hasSave: this.hasSave(), credits: this.creditsOpen,
+          seed: this.seed, storyteller: this.storyteller, hasSave: this.hasSave(), credits: this.creditsOpen, recovery,
         });
         this.titleSignature = signature;
       }
@@ -550,12 +574,24 @@ export class M6Shell {
       this.refresh();
       return true;
     }
+    if (action === 'challenges') {
+      this.game.challenge?.choose();
+      return true;
+    }
+    if (action === 'shelters') {
+      this.game.shelters?.open();
+      return true;
+    }
     if (action === 'continue') {
-      const loaded = this.game.loadLocal();
-      if (loaded !== false) {
-        this.hideTitle();
-        this.setSpeed(this.previousSpeed || DEFAULT_SPEED);
+      if (this.game.shelters) {
+        this.game.shelters.loadLatest().then(loaded => {
+          if (!loaded || !this.titleVisible) return;
+          this.continueColony();
+        });
+        return true;
       }
+      const loaded = this.game.loadLocal();
+      if (loaded !== false) this.continueColony();
       return loaded !== false;
     }
     if (action === 'options') return this.openOptions(this.titleVisible ? 'title' : 'pause');
@@ -573,6 +609,8 @@ export class M6Shell {
       return true;
     }
     if (action === 'quit') {
+      if (this.game.challenge?.active) return this.game.challenge.leave();
+      this.game.shelters?.beforeSwitch('quit');
       this.showTitle();
       return true;
     }

@@ -1,3 +1,4 @@
+import { aquiferContact, currentWaterTableDepth } from '../sim/groundwater.js';
 import { WORLD } from '../data/balance.js';
 import { DEPOSITS, materialAt } from '../data/materials.js';
 import { getLanguage, tr } from '../data/strings.fr.js';
@@ -78,12 +79,15 @@ export class Tooltip {
     }
     const { world } = game.sim;
     const index = world.index(cell.x, cell.y);
-    const material = materialAt(world.materials[index]);
+    const explored = cell.y < WORLD.SURFACE_Y || !!world.visibility[index];
     const rows = [
-      tr(material.key),
+      tr(explored ? materialAt(world.materials[index]).key : 'v2UnknownGround'),
       tr('cellPosition', { x: cell.x, y: cell.y }),
     ];
     if (cell.y >= WORLD.SURFACE_Y) rows.push(tr('depthValue', { value: cell.y - WORLD.SURFACE_Y }));
+    if (explored && cell.y >= WORLD.SURFACE_Y && aquiferContact(world, cell.x, cell.y, currentWaterTableDepth(game.sim))) {
+      rows.push(tr('v2AquiferHere'));
+    }
     const deposit = DEPOSITS[world.deposits[index]];
     if (deposit && deposit !== 'none' && world.visibility[index]) rows.push(tr('deposit', { value: tr(deposit) }));
     this.root.replaceChildren();

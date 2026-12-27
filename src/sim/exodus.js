@@ -4,8 +4,8 @@ import { radioText } from '../data/radioText.js';
 import { surfaceTemperature } from './climate.js';
 import { baseRadiationRate, hotspotAt } from './radiation.js';
 import { requestRoomResources } from './jobs.js';
-import { addToStock, createStock, ensureRoomStock, reserveStock, resourceTotals, roomStock, spendResources, stocksConnected } from './resources.js';
-import { RNG, hashString } from './rng.js';
+import { addToStock, createStock, ensureRoomStock, reserveStock, resourceTotals, roomStock, spendResources, stocksConnected, recordReserveShift } from './resources.js';
+import { firstYearLoss } from './v2Exodus.js';
 import { exportRadioNeighbors, exportSurvivingNeighbors } from './radio.js';
 import { buildEndStory } from './endStory.js';
 import { starvingWorkFactor } from './condition.js';
@@ -138,10 +138,13 @@ function kitDeliveryRequirements(requirements) {
 export function startKitCraft(sim, order) {
   const depot = sim.excavation(order.excavationId);
   if (!depot || depot.roomType !== 'exodusDepot' || depot.state !== 'fitted') return { ok: false, error: 'exodusDepotRequired' };
-  if (kitStatus(sim).complete) return { ok: false, error: 'kitComplete' };
   if (sim.exodus.craft) return { ok: false, error: 'kitCraftActive' };
   const { requirements, missing } = kitCraftShortfall(sim, order);
+  if (!Object.keys(requirements).length) return { ok: false, error: 'kitComplete' };
   if (Object.keys(missing).length > 0) return { ok: false, error: 'noResources', missing };
+  // While a top-up is being delivered, the old kit remains sealed. Its old
+  // preview must never be used to confirm departure with different supplies.
+  if (kitStatus(sim).complete) sim.exodus.preview = null;
   ensureRoomStock(sim, depot);
   sim.exodus.craft = {
     excavationId: depot.id, work: 0, required: EXODUS.KIT_WORK_MINUTES, status: 'awaitingResources',
@@ -185,7 +188,7 @@ export function cancelKitCraft(sim) {
   const craft = sim.exodus.craft;
   if (!craft) return { ok: false, error: 'kitCraftNotActive' };
   const depot = sim.excavation(craft.excavationId);
-  const deliveredStock = roomStock(depot) ?? sim.stocks.find((stock) => stock.excavationId === craft.excavationId) ?? null;
+  const deliveredStock = roomStock(sim, depot) ?? sim.stocks.find((stock) => stock.excavationId === craft.excavationId) ?? null;
   let colonyStock = reserveStock(sim, depot?.x ?? deliveredStock?.x ?? 0, depot?.y ?? deliveredStock?.y ?? 0);
   const refundedResources = {};
   const refund = (resource, amount) => {
@@ -197,7 +200,12 @@ export function cancelKitCraft(sim) {
     addToStock(colonyStock, resource, amount);
     refundedResources[resource] = (refundedResources[resource] ?? 0) + amount;
   };
-  for (const [resource, amount] of Object.entries(craft.reservedResources ?? {})) refund(resource, amount);
+  // Only the sealed resources actually left the shelter's stock totals.
+  // Goods at the depot or on a carrier are already included in the history.
+  for (const [resource, amount] of Object.entries(craft.reservedResources ?? {})) {
+    refund(resource, amount);
+    recordReserveShift(sim, resource, amount);
+  }
   for (const resource of Object.keys(craft.requirements ?? EXODUS.KIT_REQUIREMENTS)) {
     const amount = deliveredStock?.resources[resource] ?? 0;
     if (amount <= 0) continue;
@@ -221,6 +229,7 @@ export function cancelKitCraft(sim) {
     job.status = 'done';
     job.colonistId = null;
   }
+  if (kitStatus(sim).complete) sim.exodus.preview = null;
   sim.exodus.craft = null;
   return { ok: true, refundedResources };
 }
@@ -263,6 +272,8 @@ function updateKitCraft(sim) {
       craft.status = 'awaitingResources';
       return;
     }
+    // Packing the convoy is a single transfer, not the next day's diet.
+    for (const [key, amount] of Object.entries(requirements)) recordReserveShift(sim, key, -amount);
     craft.reservedResources = { ...requirements };
   }
   const workers = presentKitWorkers(sim, depot);
@@ -273,6 +284,7 @@ function updateKitCraft(sim) {
   craft.status = 'working';
   craft.work += workers;
   if (craft.work + 1e-9 < craft.required) return;
+  if (kitStatus(sim).complete) sim.exodus.preview = null;
   for (const [resource, amount] of Object.entries(craft.reservedResources)) {
     sim.exodus.kit[resource] = (sim.exodus.kit[resource] ?? 0) + amount;
   }
@@ -288,8 +300,7 @@ function killProjectedColonists(sim, population, month, cause, probability) {
   let deaths = 0;
   for (const person of population) {
     if (!person.alive) continue;
-    const rng = new RNG(hashString(`${sim.seed}:exodus-first-year:${sim.tick}:${month}:${person.source.id}:${cause}`));
-    if (!rng.chance(probability)) continue;
+    if (!firstYearLoss(sim.seed, sim.tick, month, person.source.id, cause, probability)) continue;
     person.alive = false;
     person.deathCause = cause;
     person.deathMonth = month;
@@ -599,6 +610,7 @@ export function previewExodus(sim) {
   const projected = projectFirstYear(sim);
   const preview = {
     ...projected,
+    previewTick: sim.tick,
     kitStatus: kitStatus(sim),
     score: heritageScore(sim, projected),
   };
@@ -627,8 +639,11 @@ function finishColony(sim, type, reason) {
 }
 
 export function launchExodus(sim, order) {
-  if (!sim.exodus.preview || order.confirmed !== true) return { ok: false, error: 'exodusPreviewRequired' };
+  if (sim.exodus.preview?.previewTick !== sim.tick || order.confirmed !== true) {
+    return { ok: false, error: 'exodusPreviewRequired' };
+  }
   if (!kitStatus(sim).complete) return { ok: false, error: 'kitIncomplete' };
+  if (sim.exodus.craft) return { ok: false, error: 'kitCraftActive' };
   if (!sim.colonists.some((colonist) => colonist.health > 0 && !colonist.dead)) return { ok: false, error: 'noLivingColonists' };
   return { ok: true, result: finishColony(sim, 'exodus', 'departure') };
 }

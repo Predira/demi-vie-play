@@ -88,6 +88,6 @@ export function rescueAlertModel(sim) {
   return {
     ...alert, evacuation,
     text: rescue ? `${excavationDisplayName(sim.excavations, room)} — ${rescue}`
-      : formatJournalEntry(alert.entry, sim.excavations, { sim }),
+      : formatJournalEntry(alert.entry, sim.excavations, { sim, live:true }),
   };
 }

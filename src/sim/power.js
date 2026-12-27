@@ -1,4 +1,5 @@
 import { HEAT, POWER, TIME, WATER, WORLD } from '../data/balance.js';
+import { solarPosition } from './sun.js';
 import { roomDefinition } from '../data/rooms.js';
 import { PEOPLE } from '../data/people.js';
 import { SURFACE_STRUCTURES } from '../data/surface.js';
@@ -46,13 +47,9 @@ function adjacentWater(sim, excavation) {
 }
 
 function solarOutput(sim, definition) {
-  const day = sim.tick / TIME.TICKS_PER_DAY;
-  const hour = (sim.tick % TIME.TICKS_PER_DAY) / TIME.TICKS_PER_HOUR;
-  const season = Math.sin((Math.floor(day) % TIME.DAYS_PER_YEAR) / TIME.DAYS_PER_YEAR * Math.PI * 2);
-  const daylightHours = POWER.SOLAR_DAYLIGHT_HOURS + POWER.SOLAR_DAYLIGHT_AMPLITUDE * season;
-  const sunrise = POWER.SOLAR_NOON_HOUR - daylightHours / 2;
-  if (hour <= sunrise || hour >= sunrise + daylightHours) return 0;
-  const daylight = Math.sin((hour - sunrise) / daylightHours * Math.PI);
+  const { day, hour, season, sunrise, sunset, phase } = solarPosition(sim.tick);
+  if (hour <= sunrise || hour >= sunset) return 0;
+  const daylight = Math.sin(phase * Math.PI);
   const peakFactor = POWER.SOLAR_PEAK_FACTOR + POWER.SOLAR_PEAK_AMPLITUDE * season;
   const clearSky = Math.min(1, Math.max(0, day) / HEAT.NUCLEAR_WINTER_DAYS);
   return definition.generationKw * daylight * peakFactor * clearSky * (sim.weather?.solarFactor ?? 1);

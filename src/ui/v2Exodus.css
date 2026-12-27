@@ -1,0 +1,225 @@
+/* Above-ground planning. The UI zoom applies to the entire modal root. */
+#m4-panels .m4-backdrop:has(.exo-planner, .exodus-dialog) {
+  container: exo-frame / size;
+  padding: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#m4-panels :is(.exo-planner, .exodus-dialog) {
+  container-type: inline-size;
+  width: min(830px, 100%);
+  max-height: calc(100dvh / var(--m6-text-scale, 1) - 24px);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+#m4-panels :is(.exo-planner, .exodus-dialog) .panel-heading h2 {
+  font-size: 19px;
+  letter-spacing: .025em;
+}
+#m4-panels :is(.exo-planner, .exodus-dialog) .eyebrow { color: var(--radiation); font-size: 10px; }
+.exo-planner p, .exodus-dialog p { margin: 4px 0; }
+.exo-planner .exo-scope, .exodus-dialog .exo-scope { color: var(--text-soft); }
+.exo-note, .exo-planner .exo-note, .exodus-dialog .muted, .exodus-dialog .menu-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.exo-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 8px;
+  margin: 12px 0 5px;
+}
+.exo-fields > label { min-width: 0; font-size: 12px; color: var(--text-soft); }
+.exo-fields input[type="number"] {
+  display: block;
+  min-width: 0;
+  margin-top: 2px;
+  height: 34px;
+  background: var(--panel-deep);
+  color: var(--accent-strong);
+  font-size: 15px;
+  font-weight: 650;
+  color-scheme: dark;
+}
+.exo-fields input:focus-visible, .exo-details summary:focus-visible, .exo-ledger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.exo-fields input:invalid { border-color: var(--warning); }
+.exo-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.exo-presets button { min-height: 34px; font-size: 12px; }
+.exo-presets [data-m4-action="planMatch"] { border-color: var(--safe); color: var(--safe); }
+.exo-dates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+  align-items: stretch;
+  margin: 13px 0 7px;
+  gap: 7px;
+}
+.exo-date {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 1px;
+  text-align: left;
+  padding: 8px 10px;
+  background: var(--panel);
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+.exo-dates:has(> :nth-child(6)) { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.exo-dates:has(> :nth-child(6)) .exo-date { padding-inline: 6px; }
+.exo-date[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 3px var(--accent);
+  background: var(--control-active);
+}
+.exo-date strong { color: var(--accent-strong); }
+.exo-date b { font-size: 16px; margin-top: 6px; }
+.exo-date small, .exo-date span { font-size: 11px; color: var(--text-soft); }
+.exo-date small:last-child { padding-top: 2px; margin-top: auto; color: var(--warning-text); text-wrap: balance; }
+.exo-date[data-supplied="true"] small:last-child, .exo-supplied { color: var(--safe); }
+.exo-short, #m4-panels .exodus-dialog [data-exodus-launch-blocker] { color: var(--warning-text); }
+.exo-result {
+  margin-top: 10px;
+  padding: 9px 12px;
+  background: var(--panel-deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#m4-panels .exo-result h3 { margin: 0 0 5px; font-size: 11px; }
+.exo-result .exo-needs { font-weight: 650; }
+.exo-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 20px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+.exo-meta span:last-child { color: var(--radiation); }
+.exo-strip {
+  display: grid;
+  grid-template-columns: minmax(90px, 136px) 1fr;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.exo-living { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 3px; }
+.exo-living > span {
+  display: grid;
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  height: 36px;
+  place-items: center;
+  background: var(--panel);
+  border-bottom: 2px solid var(--safe);
+  color: var(--text);
+  font-size: 12px;
+}
+.exo-living i {
+  position: absolute;
+  inset: auto 0 0;
+  background: var(--safe);
+  opacity: .16;
+}
+.exo-living b { position: relative; }
+.exo-living [data-state="short"] { border-bottom: 2px dashed var(--warning); }
+.exo-living [data-state="short"] i { background: var(--warning); }
+.exo-living [data-state="loss"] { border-bottom: 4px double var(--danger); }
+.exo-living [data-state="loss"] i { background: var(--danger); }
+.exo-details { border-top: 1px solid var(--line); }
+.exo-details summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 0 5px;
+}
+.exo-ledger { overflow-x: auto; }
+.m4-year-projection, .m4-kit-projection {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.m4-year-projection :is(th, td), .m4-kit-projection :is(th, td) {
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+  padding: 4px 5px;
+}
+.m4-year-projection :is(th, td) { white-space: nowrap; }
+.m4-year-projection th:first-child, .m4-kit-projection th:first-child { text-align: left; }
+.m4-year-projection thead th, .m4-kit-projection thead th { color: var(--text-muted); }
+.m4-year-projection .exo-short { font-weight: 750; text-decoration: underline; }
+.m4-year-projection tbody tr:hover { background: var(--control-hover); }
+.exo-cargo {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.exo-cargo button { min-height: 38px; }
+.exodus-depot [data-exo-delivery] li {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+.exodus-depot [data-exo-delivery] li::after {
+  content: "";
+  position: absolute;
+  inset: auto auto -1px 0;
+  height: 2px;
+  width: var(--exo-ready);
+  background: var(--safe);
+}
+#m4-panels :is(.exo-planner, .exodus-dialog) .m4-dialog-actions {
+  margin-top: 10px;
+  padding-top: 10px;
+  flex-wrap: wrap;
+}
+.exodus-dialog .exodus-projection {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 14px;
+  font-size: 12px;
+}
+.exodus-dialog .exodus-projection strong { font-size: 14px; }
+#m4-panels .exodus-dialog .m4-warning { font-size: 12px; }
+#m4-panels .exodus-dialog .heritage-total { margin: 12px 0; }
+/* At the largest supported interface scale the available screen can be
+   1280 × 720 logical pixels. Keep the primary actions above the fold. */
+@container exo-frame (max-height: 735px) {
+  #m4-panels .exo-planner { padding-block: 10px; }
+  .exo-planner p { margin-block: 3px; }
+  .exo-fields { margin-top: 7px; }
+  .exo-dates { margin-block: 9px 5px; }
+  .exo-cargo { margin-top: 6px; }
+  .exo-result { margin-top: 6px; padding-block: 6px; }
+  .exo-strip { margin-block: 6px; }
+  #m4-panels .exo-planner .m4-dialog-actions { margin-top: 7px; padding-top: 7px; }
+}
+@container (max-width: 745px) {
+  .exo-dates:has(> :nth-child(6)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 650px) {
+  .exo-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .exo-presets { grid-column: 1 / -1; }
+  .exo-cargo { grid-template-columns: 1fr; }
+  .exo-dates, .exo-dates:has(> :nth-child(6)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .exo-strip { grid-template-columns: 1fr; gap: 5px; }
+}
+@container (max-width: 460px) {
+  .exodus-dialog .exodus-projection { grid-template-columns: 1fr; }
+  .exo-living { gap: 2px; }
+  .exo-living > span { font-size: 10px; }
+  .exo-date { padding: 8px 6px; }
+  .exo-date b { font-size: 13px; }
+}

@@ -168,6 +168,15 @@ function* paintRockFields(ctx, fogCtx, world, chunkX, chunkY, seed, pixels, CELL
     if (xx + 1 === stride) yield;
   }
   const smooth = (value) => value * value * (3 - 2 * value);
+  // Long bands carry through tile boundaries. The shorter bedding planes
+  // shade two different faces and never displace a mineable cell.
+  const fold = new Float32Array(CHUNK_PIXELS);
+  const glaze = new Float32Array(CHUNK_PIXELS);
+  for (let px = 0; px < CHUNK_PIXELS; px++) {
+    const x = originX + (px + .5) / CELL_PIXELS;
+    fold[px] = .57 * Math.sin(x * .36 + seed) + .17 * Math.sin(x * 1.17);
+    glaze[px] = .081 * Math.sin(x * .72 + seed * .18);
+  }
   for (let py = 0; py < CHUNK_PIXELS; py += 1) {
     const wy = originY + (py + 0.5) / CELL_PIXELS;
     if (wy < WORLD.SURFACE_Y || wy >= world.height) continue;
@@ -198,8 +207,12 @@ function* paintRockFields(ctx, fogCtx, world, chunkX, chunkY, seed, pixels, CELL
       const tx = ((originX * CELL_PIXELS + px) % texture.size + texture.size) % texture.size;
       const ty = ((originY * CELL_PIXELS + py) % texture.size + texture.size) % texture.size;
       const source = (ty * texture.size + tx) * 4;
+      const bed = (wy + fold[px] + (warpY - wy) * .32) * .7;
+      const slope = bed - Math.floor(bed);
+      const glint = slope < .058 ? (.058 - slope) * 2.45 : slope > .91 ? (.91 - slope) * 1.7 : 0;
+      const relief = (1 - joint) * (1.02 + glaze[px] + glint + .18 * (slope - .5));
       for (let channel = 0; channel < 3; channel += 1) {
-        const pigment = texture.pixels[source + channel] * (1-joint);
+        const pigment = texture.pixels[source + channel] * relief;
         image.data[offset + channel] = pigment;
         // Opaque hidden rock still conceals cavities/ores. Its pigment carries
         // the same sharp mineral detail under a dark veil, never a blur/filter.
@@ -212,7 +225,7 @@ function* paintRockFields(ctx, fogCtx, world, chunkX, chunkY, seed, pixels, CELL
   ctx.putImageData(image, 0, 0);fogCtx.putImageData(hidden, 0, 0);
 }
 
-function* buildChunk(world, chunkX, chunkY, seed, CELL_PIXELS, CHUNK_SIZE) {
+export function* buildChunk(world, chunkX, chunkY, seed, CELL_PIXELS, CHUNK_SIZE) {
   const tierKey = seed + ':' + CELL_PIXELS;
   let tier = tiers.get(tierKey);
   if (!tier) {
@@ -227,9 +240,14 @@ function* buildChunk(world, chunkX, chunkY, seed, CELL_PIXELS, CHUNK_SIZE) {
   const CHUNK_PIXELS = CHUNK_SIZE * CELL_PIXELS;
   const canvas = createSurface(CHUNK_PIXELS);
   if (!canvas) return null;
-  const ctx = canvas.getContext('2d');
+  // Bake both geological rasters and the translucent mask with the same
+  // backing as their source texels. Chrome may otherwise round a boundary
+  // differently on the main thread and in a new worker. Only the cached
+  // offscreen tiles use this path. The display canvas stays accelerated.
+  const bake = {willReadFrequently:true};
+  const ctx = canvas.getContext('2d',bake);
   const fogCanvas = createSurface(CHUNK_PIXELS);
-  const fogCtx = fogCanvas.getContext('2d');
+  const fogCtx = fogCanvas.getContext('2d',bake);
   yield* paintRockFields(ctx, fogCtx, world, chunkX, chunkY, seed, pixels, CELL_PIXELS, CHUNK_SIZE);
   const startX = chunkX * CHUNK_SIZE;
   const startY = chunkY * CHUNK_SIZE;
@@ -268,7 +286,7 @@ function* buildChunk(world, chunkX, chunkY, seed, CELL_PIXELS, CHUNK_SIZE) {
   // Rasterise the tested signed distance field, rather than expanding each
   // revealed square separately. The transition straddles the survey edge over
   // 1–2 metres. Cache it with the rock; no pixel work happens on a normal frame.
-  const mask = createSurface(CHUNK_PIXELS), maskCtx = mask.getContext('2d');
+  const mask = createSurface(CHUNK_PIXELS), maskCtx = mask.getContext('2d',bake);
   const maskPixels = maskCtx.createImageData(CHUNK_PIXELS, CHUNK_PIXELS);
   // Fog geometry is sampled in world units, independently of texture density.
   const stride = CHUNK_SIZE * 6 + 1;
@@ -298,8 +316,12 @@ function* buildChunk(world, chunkX, chunkY, seed, CELL_PIXELS, CHUNK_SIZE) {
 // A cheap, world-aligned first image. Never draw undiscovered ore or openings.
 // The normal room, water, people and work overlays keep their full detail.
 function previewChunk(world, cx, cy, size) {
-  const canvas = createSurface(size), ctx = canvas.getContext('2d');
-  const image = ctx.createImageData(size, size);
+  // A little texture is available from frame zero, including on a freshly
+  // opened edge that has to wait for the full raster to settle.
+  const detail = 4;
+  const pixels = size * detail;
+  const canvas = createSurface(pixels), ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(pixels, pixels);
   for (let dy = 0; dy < size; dy++) {
     const y = cy * size + dy;
     if (y < WORLD.SURFACE_Y || y >= world.height) continue;
@@ -313,23 +335,31 @@ function previewChunk(world, cx, cy, size) {
       const material = visible && world.states[i] === CELL.EMPTY && world.cellExcavation[i] < 0 ? MATERIAL.AIR
         : (world.states[i] === CELL.EMPTY || rock === MATERIAL.AIR || rock === MATERIAL.RUBBLE ? rockMaterial(world, x, y) : rock);
       const color = STRATA_COLORS[MATERIAL_IDS[material]] ?? STRATA_COLORS.limestone;
-      const offset = (dy * size + dx) * 4;
       const strength = visible ? 1 : .38;
-      image.data[offset] = color[0] * strength + 3 * (1 - strength);
-      image.data[offset + 1] = color[1] * strength + 5 * (1 - strength);
-      image.data[offset + 2] = color[2] * strength + 7 * (1 - strength);
-      image.data[offset + 3] = 255;
+      for (let yy = 0; yy < detail; yy++) for (let xx = 0; xx < detail; xx++) {
+        const offset = ((dy * detail + yy) * pixels + dx * detail + xx) * 4;
+        const light = strength * (.76 + hash(x * detail + xx, y * detail + yy, 199) * .43);
+        image.data[offset] = color[0] * light + 3 * (1 - strength);
+        image.data[offset + 1] = color[1] * light + 5 * (1 - strength);
+        image.data[offset + 2] = color[2] * light + 7 * (1 - strength);
+        image.data[offset + 3] = 255;
+      }
     }
   }
   ctx.putImageData(image, 0, 0);
   return canvas;
 }
 
+function release(canvas) {
+  if (typeof canvas.close === 'function') canvas.close();
+  else canvas.width = 0;
+}
+
 function storeChunk(cache, key, entry) {
   const older = cache.chunks.get(key);
   if (older) {
     cache.bytes -= older.canvas.width * older.canvas.height * 4;
-    older.canvas.width = 0;
+    release(older.canvas);
     cache.chunks.delete(key);
   }
   cache.chunks.set(key, entry);
@@ -380,6 +410,28 @@ function changedPatch(entry, signature, world, cx, cy, size) {
   return entry.patch;
 }
 
+// Close-ups switch from 32 m to 16 m tiles. Reuse an up-to-date quadrant
+// rather than discarding a perfectly usable painting during this transition.
+// Keep a copy: the parent can leave the cache before the next screen refresh.
+function enlargePreview(cache, world, x, y, size, signature, position) {
+  if (size * 2 !== WORLD.CHUNK_SIZE) return null;
+  const px = x >> 1, py = y >> 1;
+  const parentKey = WORLD.CHUNK_SIZE + '/' + px + ',' + py;
+  let parent = null;
+  for (const tile of cache.chunks.values()) {
+    if (tile.position !== parentKey || !tile.record || tile.resolution <= (parent?.resolution ?? 0)) continue;
+    if (tile.signature === chunkSignature(world,px,py,WORLD.CHUNK_SIZE)) parent = tile;
+  }
+  if (!parent) return null;
+  const {resolution} = parent;
+  const side = size * resolution;
+  const canvas = createSurface(side);
+  canvas.getContext('2d').drawImage(parent.canvas, (x%2)*side, (y%2)*side, side,side, 0,0,side,side);
+  return storeChunk(cache, resolution + ':' + position, {
+    canvas, signature, resolution, position, record:chunkRecord(world,x,y,size),
+  });
+}
+
 // Spend a small part of each frame painting the detailed rock. After a pan or
 // zoom only the work still visible is continued.
 function refine(cache, jobs, world, seed, chunkSize) {
@@ -390,6 +442,7 @@ function refine(cache, jobs, world, seed, chunkSize) {
     ?? jobs.find(j => j.order > (cache.lastOrder ?? -1)) ?? jobs[0];
   const { key, position, resolution, signature, x, y } = job;
   cache.lastOrder = job.order;
+  // LOB7 uses the built-in sliced renderer on the main thread.
   // Keep a consistent input throughout sliced work. A later local change
   // can be patched over the result while the next version is prepared.
   if (cache.local?.key !== key) {
@@ -467,6 +520,9 @@ export function drawTerrain(ctx, game, view) {
             const rank = alternate.resolution + (matches && alternate.record ? 256 : 0);
             if (rank > best) { best = rank; entry = alternate; }
           }
+          if (!entry || !entry.record) {
+            entry = enlargePreview(cache,world,x,y,CHUNK_SIZE,signature,position) ?? entry;
+          }
         }
         if (!entry || (!animated && entry.signature !== signature)) {
           const size = animated ? 1 : resolution;
@@ -510,9 +566,12 @@ export function drawTerrain(ctx, game, view) {
     if (cache.bytes <= MAX_CACHE_BYTES) break;
     if (visibleKeys.has(key)) continue;
     cache.bytes -= entry.canvas.width * entry.canvas.height * 4;
-    entry.canvas.width = 0;
+    release(entry.canvas);
     cache.chunks.delete(key);
   }
   ctx.restore();
-  if (animated) refine(cache, jobs, world, game.sim.seed ?? 0, CHUNK_SIZE);
+  if (animated) {
+    cache.visible = visibleKeys;
+    refine(cache, jobs, world, game.sim.seed ?? 0, CHUNK_SIZE);
+  }
 }

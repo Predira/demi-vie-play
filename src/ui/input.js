@@ -1,7 +1,7 @@
 import { CAMERA } from '../data/balance.js';
 import { speedForDigit } from '../data/speeds.js';
 import { hitTestColonist } from '../render/colonists.js';
-import { supportedProspect } from '../sim/structure.js';
+import { drawingForecast } from '../sim/v2Dig.js';
 
 const PAN_KEYS = new Set(['KeyZ', 'KeyW', 'KeyQ', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 // A finger wobbles more than a mouse: below this many pixels a touch is a tap.
@@ -110,6 +110,7 @@ export class InputController {
 
   // A click, or a finger tap: place with the support and door tools, select otherwise.
   actAt(position) {
+    if (this.game.ui?.observer?.active) return this.game.ui.observer.pick(position.world);
     const tool = this.game.tool;
     if (tool.type === 'support' || tool.type === 'door') this.applyTargetedOrder(tool, position.cell);
     else this.selectAt(position.world);
@@ -117,10 +118,13 @@ export class InputController {
 
   finishDrawing(event) {
     this.updateDrag(this.pointerPosition(event).cell);
-    const order = { ...this.game.tool, type: 'dig', ...this.game.drag };
+    const order = { ...this.game.tool, type: 'dig', ...this.rawDrag };
+    const plan = this.game.ui?.buildMenu?.project;
+    if (plan) order.plan = {roomType:plan.roomType, work:!!plan.work};
     const result = this.game.apply(order);
     if (!result?.ok) this.game.ui.toast(result?.error ?? 'actionFailed');
     this.endDrawing(true);
+    if (result?.ok && result.excavation) this.game.select({ type: 'excavation', id: result.excavation.id });
   }
 
   onPointerDown(event) {
@@ -133,7 +137,7 @@ export class InputController {
     const position = this.pointerPosition(event);
     this.game.hover = position.cell;
     this.canvas.focus({ preventScroll: true });
-    if (event.button === 2 || event.button === 1) {
+    if (event.button === 2 || event.button === 1 || this.game.ui?.observer?.active) {
       event.preventDefault();
       this.startPanning(event);
       return;
@@ -172,7 +176,7 @@ export class InputController {
     }
     const position = this.pointerPosition(event);
     this.game.hover = position.cell;
-    if (this.game.tool.type === 'dig') {
+    if (this.game.tool.type === 'dig' && !this.game.ui?.observer?.active) {
       this.touchMode = 'draw';
       this.startDrawing(event, position.cell);
     } else {
@@ -263,7 +267,7 @@ export class InputController {
       this.game.ui.hideTooltip?.();
       return;
     }
-    this.game.ui.updateTooltip?.(position.cell, event.clientX, event.clientY);
+    if (!this.game.ui?.observer?.active) this.game.ui.updateTooltip?.(position.cell, event.clientX, event.clientY);
   }
 
   onPointerUp(event) {
@@ -277,6 +281,10 @@ export class InputController {
       const wasRightClick = event.button === 2;
       const shouldCancel = wasRightClick && !this.panMoved;
       this.endPanning();
+      if (this.game.ui?.observer?.active) {
+        if (event.button === 0 && !this.panMoved) this.actAt(this.pointerPosition(event));
+        return;
+      }
       if (shouldCancel) this.game.setTool({ type: 'select' });
     }
   }
@@ -314,7 +322,7 @@ export class InputController {
   updateDrag(cell) {
     if (!this.drawing || (this.lastCell && cell.x === this.lastCell.x && cell.y === this.lastCell.y)) return;
     this.lastCell = cell;
-    this.game.drag = {
+    this.rawDrag = {
       x: Math.min(this.startCell.x, cell.x),
       y: Math.min(this.startCell.y, cell.y),
       w: Math.abs(cell.x - this.startCell.x) + 1,
@@ -324,11 +332,18 @@ export class InputController {
   }
 
   refreshPreview() {
-    if (!this.drawing || !this.game.drag) return;
-    const order = { ...this.game.tool, type: 'dig', ...this.game.drag };
-    const preview = this.game.sim.preview(order);
-    const withSupport = preview.ok !== false && preview.color !== 'green' ? supportedProspect(this.game.sim, order) : null;
-    this.game.currentPreview = { ...preview, order, withSupport };
+    if (!this.drawing || !this.rawDrag) return;
+    const order = { ...this.game.tool, type: 'dig', ...this.rawDrag };
+    const plan = this.game.ui?.buildMenu?.project;
+    if (plan) order.plan = {roomType:plan.roomType, work:!!plan.work};
+    const { sim } = this.game;
+    const preview = sim.world ? drawingForecast(sim, order) : { ...sim.preview(order), order };
+    // Keep the pointer rectangle for the order. The ghost shows just the
+    // metres being dug when the gallery meets a room.
+    this.game.drag = preview.trimmed ?? this.rawDrag;
+    this.game.currentPreview = preview;
+    this.previewTick = sim.tick;
+    this.previewElapsed = 0;
     this.game.overlay = 'constraints';
     this.game.ui.refreshPreview?.();
   }
@@ -339,6 +354,7 @@ export class InputController {
     this.pointerId = null;
     this.startCell = null;
     this.lastCell = null;
+    this.rawDrag = null;
     this.game.drag = null;
     this.game.currentPreview = null;
     this.canvas.classList.remove('drawing');
@@ -379,6 +395,27 @@ export class InputController {
       this.game.m6Shell.opening.onKeyDown(event);
       return;
     }
+    const observer = this.game.ui?.observer;
+    const modified = event.ctrlKey || event.metaKey || event.altKey;
+    if (observer?.active) {
+      if (modified) return;
+      if (event.code !== 'Escape' && event.target?.closest?.('select')) return;
+      const action = ({ Escape:'exit',KeyV:'exit',Space:'clock',KeyH:'hide',PageUp:'prev',PageDown:'next' })[event.code];
+      if (action) {
+        if (event.code === 'Space' && isInteractiveTarget(event.target)) return;
+        event.preventDefault();
+        if (!event.repeat) observer.command(action);
+      } else if (PAN_KEYS.has(event.code) && !isInteractiveTarget(event.target)) {
+        event.preventDefault();
+        this.keys.add(event.code);
+      }
+      return;
+    }
+    if (!modified && event.code === 'KeyV' && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
+      event.preventDefault();
+      if (!event.repeat) this.game.ui?.openObserver?.();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key?.toLowerCase() === 'z') {
       const shell = this.game.m6Shell;
       const ui = this.game.ui;
@@ -401,9 +438,19 @@ export class InputController {
     if (event.repeat) return;
     if (event.code === 'Escape') {
       event.preventDefault();
+      if (this.drawing || this.panning) {
+        this.cancel();
+        return;
+      }
       if (this.game.ui.m4Panels?.closeModal()) return;
       if (this.game.ui.m5Panels?.close?.()) return;
       if (this.game.ui.m6Panels?.close?.()) return;
+      if (['support','door'].includes(this.game.tool?.type) && !this.game.m6Shell?.pauseVisible
+          && !this.game.m6Shell?.titleVisible && !this.game.m6Shell?.optionsVisible) {
+        this.cancel();
+        this.game.setTool({ type:'select' });
+        return;
+      }
       if (this.game.m6Shell?.handleEscape()) return;
       if (this.game.m6Shell?.titleVisible) return;
       this.cancel();
@@ -411,7 +458,19 @@ export class InputController {
       return;
     }
     if (this.game.m6Shell?.titleVisible || this.game.m6Shell?.pauseVisible || this.game.m6Shell?.optionsVisible) return;
+    if (event.code === 'KeyP' && !event.ctrlKey && !event.metaKey && !event.altKey
+        && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) {
+      event.preventDefault();
+      this.game.ui.openSurvey?.();
+      return;
+    }
     if (isInteractiveTarget(event.target)) return;
+    // Keep the world paused while choosing a departure date. Escape above
+    // closes dismissible dialogs, and focused controls retain native keys.
+    if (this.game.ui.m4Panels?.modal && (event.code === 'Space' || /^(Digit|Numpad)[1-5]$/.test(event.code))) {
+      event.preventDefault();
+      return;
+    }
     if (event.code === 'Space') {
       event.preventDefault();
       this.game.togglePause();
@@ -434,6 +493,10 @@ export class InputController {
 
   update(dt) {
     if (this.canvas.dataset.tool !== this.game.tool.type) this.canvas.dataset.tool = this.game.tool.type;
+    if (this.drawing && this.previewTick !== this.game.sim.tick) {
+      this.previewElapsed += dt;
+      if (this.previewElapsed >= 0.2) this.refreshPreview();
+    }
     let x = 0;
     let y = 0;
     if (this.keys.has('KeyA') || this.keys.has('KeyQ') || this.keys.has('ArrowLeft')) x -= 1;

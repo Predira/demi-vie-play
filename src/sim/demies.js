@@ -2,6 +2,7 @@ import { TIME } from '../data/balance.js';
 import { DEMIES } from '../data/demies.js';
 import { EXODUS, RADIATION } from '../data/surface.js';
 import { projectFirstYear } from './exodus.js';
+import { firstDeathlessTick } from './v2Exodus.js';
 import { baseRadiationRate, hotspotAt, safeDateTick, surfaceDoseRate, suitProtection } from './radiation.js';
 import { siteDefinition } from './surface.js';
 
@@ -121,13 +122,10 @@ export function firstDeathlessDeparture(sim, {
     .some(([resource, required]) => (kit[resource] ?? 0) < required)) {
     return { ...result, reason: 'kitIncomplete' };
   }
-  const projectedSim = { ...sim, exodus: { ...sim.exodus, kit } };
-  for (let tick = startTick; tick <= endTick;) {
-    const projection = projectFirstYear({ ...projectedSim, tick });
-    if (projection.startingLiving > 0 && projection.living === projection.startingLiving) {
-      return { ...result, tick, projection, reason: null };
-    }
-    tick = (Math.floor(tick / TIME.TICKS_PER_DAY) + 1) * TIME.TICKS_PER_DAY;
+  const tick = firstDeathlessTick(sim, kit, startTick, endTick);
+  if (tick !== null) {
+    const projection = projectFirstYear({ ...sim, tick, exodus: { ...sim.exodus, kit } });
+    return { ...result, tick, projection, reason: null };
   }
   return { ...result, reason: 'noDeathlessDeparture' };
 }

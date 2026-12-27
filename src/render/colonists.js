@@ -1,9 +1,12 @@
 import { drawColonist as drawArtColonist, samplePose, colonistFeatures, CRANK } from '../../art/colonist.js';
 import { bikeLayout, BIKE_GEOMETRY } from '../../art/props-energy.js';
 import { ventShaftLayout } from '../../art/props-industrial.js';
+import { carePlaces, drawClinicChair } from './clinic.js';
 import { dormLayout } from '../../art/props-domestic.js';
 import { colonistAppearance } from './portraits.js';
 import { drawColonistAction } from '../../art/m6/actions.js';
+import { workHands } from '../../art/work-tools.js';
+import { doorwayGroup, stationStep, workEquipment, workstationOffset } from './workstations.js';
 import { colonistM6Action } from './m6-world.js';
 import { colonistColdArt, drawColdBreath } from './cold.js';
 import { WORK } from '../data/balance.js';
@@ -141,7 +144,7 @@ function circle(ctx, x, y, radius, color) {
 export function colonistWorkPose(sim, colonist, suited = colonist.suit) {
   if (suited) return 'suit';
   const task = colonist.task;
-  if (task === 'caring') return 'medic';
+  if (task === 'caring') return 'patient';
   if (task !== 'working' && task !== 'repairing' && task !== 'clearing') return task;
   if (task === 'clearing') return 'clear';
   if (task === 'repairing') return 'repair';
@@ -155,6 +158,7 @@ export function colonistWorkPose(sim, colonist, suited = colonist.suit) {
   const roomType = excavation?.roomType ?? '';
   const type = job?.type ?? held?.type ?? 'dig';
   if (type === 'dig') return 'dig';
+  if (type === 'stockHaul' || type === 'haul') return 'loading';
   if (['repair', 'support', 'lining', 'coating', 'fit', 'maintain', 'maintenance'].includes(type)) return 'repair';
   if (type === 'cook' || roomType === 'kitchen' || roomType === 'canteen') return 'cook';
   if (type === 'treat' || type === 'heal' || roomType === 'infirmary') return 'medic';
@@ -163,7 +167,6 @@ export function colonistWorkPose(sim, colonist, suited = colonist.suit) {
     'heater', 'heatExchanger', 'geothermal', 'microHydro', 'battery'].includes(roomType)) return 'pump';
   if (['mushroom', 'hydroponics', 'insectFarm', 'ratFarm', 'fishTank', 'algaeTank'].includes(roomType)
     || ['farm', 'cultivate', 'harvest'].includes(type)) return 'farm';
-  if (type === 'haul') return 'carry';
   return 'work';
 }
 
@@ -235,7 +238,7 @@ function drawCrisis(ctx, behavior, size) {
 const GAITS = ['walk', 'carry', 'climb'];
 const POSES = {
   sleeping: 'sleep', dead: 'sleep', walk: 'walk', climb: 'climb', carrying: 'carry',
-  dig: 'dig', clear: 'work', repair: 'work', pump: 'work', farm: 'work', cook: 'work',
+  dig: 'dig', loading:'work', clear: 'work', repair: 'work', pump: 'work', farm: 'work', cook: 'work',
   medic: 'work', work: 'work', pedal: 'pedal', crank: 'crank',
   sit: 'sit', eat: 'eat', drink: 'sit', study: 'sit', socialize: 'talk', fall: 'climb',
   isolate: 'idle', argue: 'talk', refuseWork: 'crisis', surfaceFever: 'crisis',
@@ -248,6 +251,8 @@ export function colonistArtOptions(sim, colonist, time = 0, alpha = 1, motion = 
   const pose = colonist.health <= 0 ? 'sleep' : POSES[workPose] ?? 'idle';
   return {
     ...appearance, pose, suit: Boolean(colonist.suit),
+    cargo: colonist.carrying?.resource ?? colonist.carrying?.key,
+    ...(pose === 'work' ? {workPose, ...workEquipment(sim, colonist, workPose)} : null),
     kind: colonist.kind, domesticated: colonist.domesticated,
     t: poseTime(sim, colonist, alpha, motion) ?? time,
     facing: colonist.direction === -1 ? -1 : 1,
@@ -366,7 +371,7 @@ export function carryingParent(sim, child) {
 }
 
 /** Visual feet in world metres, shared by silhouettes and selection arrows. */
-export function colonistVisualPosition(sim, colonist, alpha = 0, time = 0, occupants = null, motion = null, beds = null) {
+export function colonistVisualPosition(sim, colonist, alpha = 0, time = 0, occupants = null, motion = null, beds = null, clinic = null) {
   const activity = colonistM6Action(sim, colonist);
   const step = interpolatedColonistPosition(colonist, alpha, sim);
   let { x: worldX, y: worldY } = step;
@@ -385,15 +390,29 @@ export function colonistVisualPosition(sim, colonist, alpha = 0, time = 0, occup
     options.pose = (step.leg ?? step.moving) === 'climb' ? 'climb' : colonist.carrying ? 'carry' : 'walk';
   }
   if (onTheWay) options.onTheWay = true;
+  if (!activity && !step.moving && options.pose === 'carry' && colonist.carrying &&
+      sim.jobs?.some(j => j.id === colonist.jobId && j.phase === 'deliver')) {
+    options.pose = 'work';
+    options.tool = 'load';
+  }
   if (!onTheWay && colonist.task === 'sleeping' && Number.isFinite(colonist.bedX) && Number.isFinite(colonist.bedY)) {
     worldX = colonist.bedX; worldY = colonist.bedY;
   } else if (activity?.action !== 'climbingOut' && activity?.action !== 'listeningRock') {
     const key = `${Math.round(colonist.x)}:${Math.round(colonist.y)}`;
     const group = occupants ? (occupants.get(key) ?? []) : sim.colonists.filter((person) => person.health > 0 && person.task !== 'sleeping' && !carryingParent(sim, person)
       && Math.round(person.x) === Math.round(colonist.x) && Math.round(person.y) === Math.round(colonist.y)).map((person) => person.id);
-    const slot = group.indexOf(colonist.id);
-    // A sleeper still walking to bed is not counted among the people standing there.
-    if (group.length > 1 && (slot >= 0 || !onTheWay)) worldX += (slot - (group.length - 1) / 2) * Math.min(.24, .72 / group.length);
+    const station = !activity && !onTheWay && stationStep(sim, colonist, options);
+    if (station) options.facing = station.facing;
+    const offset = workstationOffset(sim, colonist, station?.offset ?? 0, share, motion, step);
+    if (offset) worldX += offset;
+    else if (!station && group.length > 1) {
+      // A sleeper still walking to bed isn't counted among people standing there.
+      const door = doorwayGroup(sim, group), slot = door.indexOf(colonist.id);
+      if (slot >= 0 && door.length > 1) {
+        const spacing = door.length !== group.length ? .46 : .24;
+        worldX += (slot - (door.length - 1) / 2) * Math.min(spacing, .55 / (door.length - 1));
+      }
+    }
     // Someone on the way to their seat drifts to its small offset as they arrive.
     if (['idle', 'sit', 'socialize', 'drink'].includes(colonist.task)) worldX += Math.sin(colonist.id * 12.9898 + .7) * (group.length > 1 ? .055 : .14) * (onTheWay ? share : 1);
   }
@@ -438,6 +457,18 @@ export function colonistVisualPosition(sim, colonist, alpha = 0, time = 0, occup
     return { x: (shaft ? shaft.x + shaft.w / 2 : worldX + .5) - .5 * bodyScale, y: worldY + 1,
       bodyScale, cellScale: bodyScale / artScale, artScale, machine: false, options };
   }
+  if (!onTheWay && !activity && (colonist.task==='caring' || options.workPose==='medic')) {
+    const place = (clinic ?? carePlaces(sim)).get(colonist.id);
+    if(place?.behind) {
+      return {x:worldX+.5,y:worldY+1,bodyScale,cellScale:bodyScale/artScale,artScale,machine:false,options,behind:true};
+    }
+    if(place) {
+      const scale = Math.min(bodyScale,place.scale);
+      options.pose=place.pose;
+      options.facing=place.facing;
+      return {x:place.x,y:place.y,bodyScale:scale,cellScale:scale/artScale,artScale,machine:false,options,chair:place.chair};
+    }
+  }
   if (!onTheWay && colonist.task === 'sleeping') {
     const assignment = (beds ?? assignBeds(sim)).get(colonist.id);
     if (assignment) {
@@ -470,6 +501,7 @@ export function colonistVisualBounds(placement) {
     [left, right, top, bottom] = [-.96, .91, -.54, .08];
   } else {
     const pose = samplePose(options.pose, options.t, options.age);
+    if (options.pose === 'work') workHands(pose, options.tool, options.t);
     const width = colonistFeatures(options.seed, options.age).width;
     const bodyPoint = (x, y) => [pose.hip[0] + Math.cos(pose.lean) * width * x - Math.sin(pose.lean) * y,
       pose.hip[1] + Math.sin(pose.lean) * width * x + Math.cos(pose.lean) * y];
@@ -490,13 +522,23 @@ export function hitTestColonist(game, point) {
   const entries = painted?.sim === game.sim ? painted.entries : game.sim.colonists.filter(person => !carryingParent(game.sim, person)).map(colonist => ({
     colonist, placement: colonistVisualPosition(game.sim, colonist, 0, game.renderTime ?? 0),
   }));
+  // A bounding box also contains empty air beside a head or torso. When
+  // several boxes meet, keep the closest body at that height. Drawing order
+  // still decides a tie, including two people standing on the same spot.
+  let nearest = null, distance = Infinity;
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const { colonist, placement } = entries[i];
-    if ((colonist.health ?? 100) <= 0) continue;
+    if ((colonist.health ?? 100) <= 0 || placement.behind) continue;
     const bounds = colonistVisualBounds(placement);
-    if (point.x >= bounds.left && point.x <= bounds.right && point.y >= bounds.top && point.y <= bounds.bottom) return colonist;
+    if (point.x < bounds.left || point.x > bounds.right || point.y < bounds.top || point.y > bounds.bottom) continue;
+    const { options } = placement, scale = placement.cellScale * placement.artScale;
+    const pose = samplePose(options.pose,options.t,options.age);
+    const height = Math.min(.82,Math.max(0,(placement.y-point.y)/scale + pose.hip[1]));
+    const spine = placement.x + scale * options.facing * (pose.hip[0] + height * Math.sin(pose.lean));
+    const dx = Math.abs(point.x - spine);
+    if (dx < distance) { nearest = colonist; distance = dx; }
   }
-  return null;
+  return nearest;
 }
 
 export function drawColonists(ctx, game, view) {
@@ -508,6 +550,8 @@ export function drawColonists(ctx, game, view) {
   const motion = colonistMotion(game.speed || game.previousSpeed);
   const occupants = new Map();
   const beds = assignBeds(game.sim);
+  const focus = game.camera?.trackedId ?? (game.selection?.type==='colonist' ? game.selection.id : null);
+  const clinic = carePlaces(game.sim,focus);
   for (const colonist of game.sim.colonists) {
     if (colonist.health <= 0 || colonist.task === 'sleeping' || carryingParent(game.sim, colonist)) continue;
     const key = `${Math.round(colonist.x)}:${Math.round(colonist.y)}`;
@@ -516,7 +560,8 @@ export function drawColonists(ctx, game, view) {
   }
   for (const colonist of game.sim.colonists) {
     if ((colonist.health <= 0 && colonist.bodyLocation === 'ossuary') || carryingParent(game.sim, colonist)) continue;
-    const placement = colonistVisualPosition(game.sim, colonist, alpha, time, occupants, motion, beds);
+    const placement = colonistVisualPosition(game.sim, colonist, alpha, time, occupants, motion, beds, clinic);
+    if (placement.behind) continue;
     if (!game.sim.world.isVisible(Math.round(placement.x - .5), Math.round(placement.y - 1))) continue;
     const { options, bodyScale, artScale, machine } = placement;
     if (game.options?.reduceMotion) options.t = 0;
@@ -525,11 +570,12 @@ export function drawColonists(ctx, game, view) {
     entries.push({ colonist, placement });
     const cell = size * placement.cellScale;
     const behavior = crisisBehavior(colonist);
-    const selected = game.selection?.type === 'colonist' && game.selection.id === colonist.id;
+    const selected = !game.camera?.observing && game.selection?.type === 'colonist' && game.selection.id === colonist.id;
     if (selected) {
       ctx.save(); ctx.strokeStyle = '#f2cf72'; ctx.lineWidth = Math.max(1, size * .06);
       ctx.beginPath(); ctx.ellipse(x, y, size * .48 * bodyScale, size * .15 * bodyScale, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
     }
+    if (placement.chair) drawClinicChair(ctx, x, y, cell*artScale, options.facing);
     if (options.pose === 'crank' && !machine) drawManualCrank(ctx, x, y, cell * artScale, options.t, options.facing);
     if (options.action) {
       drawColonistAction(ctx, x, y, { ...options, cellPx: cell }, options.action, options.t);
@@ -539,10 +585,42 @@ export function drawColonists(ctx, game, view) {
     drawCrisis(ctx, behavior, size * bodyScale);
     ctx.restore();
     if (options.coldIntensity) drawColdBreath(ctx, placement, colonist, { intensity: options.coldIntensity }, view, time);
-    if (selected && size >= 10) {
+    if (selected && game.camera?.trackedId !== colonist.id && size >= 10) {
       ctx.save(); ctx.font = `${Math.max(10, size * .55)}px system-ui`; ctx.textAlign = 'center';
       ctx.fillStyle = behavior ? '#e7b083' : '#f1e6cf'; ctx.shadowColor = '#101315'; ctx.shadowBlur = 3;
       ctx.fillText(colonist.name, x, y - size * (1.95 * bodyScale + (behavior ? .35 : 0))); ctx.restore();
     }
   }
+  return entries;
+}
+
+// In an unlit room the name must stay legible. Use the same bed, ladder,
+// carrying pose and interpolated step that the player is actually seeing.
+export function drawTrackingLabel(ctx, game, view) {
+  const id = game.camera?.trackedId;
+  if (id == null || game.currentPreview || game.selection?.type !== 'colonist') return;
+  const entry = paintedColonists.get(game)?.entries.find(item => item.colonist.id === id);
+  if (!entry || !ctx.measureText) return;
+  const { placement, colonist } = entry;
+  const x = view.sx(placement.x);
+  const height = placement.options.pose==='sleep' ? .68 : placement.chair ? 1.6 : 2.15;
+  const y = view.sy(placement.y - height * placement.bodyScale);
+  const name = colonist.name;
+  ctx.save();
+  ctx.font = '600 13px system-ui';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const w = Math.min(196, ctx.measureText(name).width + 20);
+  const sx = Math.max(w/2+6, Math.min(view.width-w/2-6, x));
+  const sy = Math.max(game.camera.hudHeight+19, Math.min(view.height-21, y-20));
+  ctx.fillStyle = '#0c1824f2';
+  ctx.fillRect(sx-w/2, sy-13, w, 26);
+  ctx.strokeStyle = '#f2ce88';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(sx-w/2, sy-13, w, 26);
+  ctx.fillStyle = '#f2ce88';
+  ctx.beginPath(); ctx.moveTo(sx-5,sy+13); ctx.lineTo(sx,sy+20); ctx.lineTo(sx+5,sy+13); ctx.fill();
+  ctx.fillStyle = '#fff0d6';
+  ctx.fillText(name, sx, sy, w-10);
+  ctx.restore();
 }

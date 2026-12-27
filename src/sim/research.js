@@ -1,4 +1,5 @@
 import { WATER } from '../data/balance.js';
+import { workBonus } from './works.js';
 import { RESEARCH_POINTS_PER_WORKER_TICK, researchDefinition } from '../data/research.js';
 import { roomDefinition } from '../data/rooms.js';
 import { requestRoomResources } from './jobs.js';
@@ -99,7 +100,8 @@ export function updateResearch(sim) {
     return sim.research;
   }
   const counted = new Set();
-  const workers = availableLabs.reduce((total, lab) => total + presentWorkers(sim, lab, counted), 0);
+  const workers = availableLabs.reduce((total, lab) => total
+    + presentWorkers(sim, lab, counted) * (1 + workBonus(sim, lab)), 0);
   if (workers === 0) {
     current.status = 'noWorkers';
     return sim.research;

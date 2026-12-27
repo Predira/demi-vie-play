@@ -101,6 +101,7 @@ export class Camera {
   }
 
   focusSurface(immediate = false) {
+    this.trackedId = null;
     const visibleHeight = this.visibleHeight(this.targetZoom);
     const cell = this.cellSize(this.targetZoom);
     const availableHeight = Math.max(1, this.height - this.hudHeight);
@@ -119,6 +120,7 @@ export class Camera {
   }
 
   focus(x, y, immediate = false) {
+    this.trackedId = null;
     this.targetX = x;
     this.targetY = y;
     this.constrainTargets();
@@ -128,7 +130,32 @@ export class Camera {
     }
   }
 
+  zoomLimit() {
+    return this.observing ? CAMERA.OBSERVER_ZOOM : CAMERA.MAX_ZOOM;
+  }
+
+  follow(id) {
+    this.trackedId = id;
+    if (id != null) this.targetZoom = Math.min(this.zoomLimit(), Math.max(this.targetZoom, 2.25));
+  }
+
+  updateFollow(sim, selection) {
+    if (this.trackedId == null) return;
+    if (selection?.type !== 'colonist' || selection.id !== this.trackedId) return this.follow(null);
+    const person = sim.colonists.find(item => item.id === this.trackedId);
+    if (!person || !(person.health > 0) || !Number.isFinite(person.x + person.y)) return this.follow(null);
+    const cell = this.cellSize(this.targetZoom);
+    const targetX = person.x + .5;
+    const targetY = person.y - this.hudHeight / (2 * cell);
+    // Keep a small dead zone while someone works, eats or paces in a room.
+    const delta = (a,b) => Math.sign(a-b) * Math.max(0, Math.abs(a-b) - 1.15);
+    this.targetX += delta(targetX, this.targetX);
+    this.targetY += delta(targetY, this.targetY);
+    this.constrainTargets();
+  }
+
   pan(dx, dy) {
+    if (dx || dy) this.trackedId = null;
     this.targetX += dx / this.cellSize(this.targetZoom);
     this.targetY += dy / this.cellSize(this.targetZoom);
     this.constrainTargets();
@@ -137,9 +164,10 @@ export class Camera {
   // anchorSurface: the wheel keeps the opening view pinned to the surface; a
   // two-finger pinch does not, so the rock stays under the fingers.
   zoomAt(factor, screenX = this.width / 2, screenY = this.height / 2, anchorSurface = true) {
+    this.trackedId = null;
     const keepSurface = anchorSurface && this.targetY <= this.minimumTargetY() + 1e-7;
     const before = this.screenToWorld(screenX, screenY, true);
-    this.targetZoom = clamp(this.targetZoom * factor, CAMERA.MIN_ZOOM, CAMERA.MAX_ZOOM);
+    this.targetZoom = clamp(this.targetZoom * factor, CAMERA.MIN_ZOOM, this.zoomLimit());
     const cell = this.cellSize(this.targetZoom);
     const left = screenX / cell;
     const top = screenY / cell;

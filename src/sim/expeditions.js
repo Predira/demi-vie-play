@@ -14,7 +14,7 @@ import { createPersonProfile } from './people.js';
 import { nameSeededRecruit } from './identities.js';
 import { recordExpeditionMessage } from './radio.js';
 import { LEFT_OUTSIDE_RULES } from '../data/leftOutside.js';
-import { outsideDefinition, outsideItem, loseOutsideItem, recoverOutsideItem } from './leftOutside.js';
+import { outsideDefinition, outsideItem, outsideTiming, loseOutsideItem, recoverOutsideItem } from './leftOutside.js';
 
 export const ENCOUNTER_DIALOGUES = Object.freeze({
   survivors: Object.freeze({
@@ -54,12 +54,20 @@ function expeditionRng(sim, expeditionId) {
   return new RNG(hashString(`${sim.seed}:expedition:${expeditionId}`));
 }
 
+// Cheap eligibility checks shared with the crew picker. Pathfinding stays
+// at preview and launch time, as the route can change while the menu is open.
+export function expeditionCrewBlocker(person) {
+  if (!person || !(person.health > 0) || person.dead) return 'absent';
+  if (person.surfaceCrewId || (person.bodyLocation ?? 'colony') !== 'colony') return 'outside';
+  if ((person.age ?? PEOPLE.ADULT_AGE) < PEOPLE.MINIMUM_WORK_AGE) return 'young';
+  if (person.strandedSince != null) return 'stranded';
+  return null;
+}
+
 function availableCrew(sim, colonistIds) {
   const ids = [...new Set(colonistIds ?? [])].sort((a, b) => a - b);
   const crew = ids.map((id) => sim.colonists.find((colonist) => colonist.id === id))
-    .filter((colonist) => colonist && colonist.health > 0 && !colonist.surfaceCrewId
-      && (colonist.age ?? PEOPLE.ADULT_AGE) >= PEOPLE.MINIMUM_WORK_AGE
-      && (colonist.bodyLocation ?? 'colony') === 'colony' && canJoinSurfaceCrew(sim, colonist));
+    .filter((colonist) => !expeditionCrewBlocker(colonist) && canJoinSurfaceCrew(sim, colonist));
   return { ids, crew };
 }
 
@@ -278,7 +286,7 @@ export function previewExpedition(sim, order) {
   const frost = frostPreview(sim, seasonal, definition);
   const durationHours = definition.durationHours * (seasonal.durationFactor ?? 1);
   const durationTicks = Math.round(durationHours * TIME.TICKS_PER_HOUR);
-  if (outside && sim.tick + durationTicks >= outside.deadlineTick) return { ok: false, error: 'outsideTooLate' };
+  if (outside && !outsideTiming(sim, outside, durationTicks).fetchable) return { ok: false, error: 'outsideTooLate' };
   const protection = suitProtection(sim, { suit: true });
   const dosePerPerson = surfaceDoseRate(sim, definition.x) * durationHours * (1 - protection);
   const preview = {
@@ -311,7 +319,7 @@ export function launchExpedition(sim, order) {
   const outside = prepared.outsideId ? outsideItem(sim, prepared.outsideId) : null;
   const definition = prepared.outsideId ? outsideDefinition(sim, prepared.outsideId) : siteDefinition(prepared.siteId);
   if (prepared.outsideId && (!outside || outside.status !== 'available')) return { ok: false, error: 'outsideUnavailable' };
-  if (outside && sim.tick + prepared.durationTicks >= outside.deadlineTick) return { ok: false, error: 'outsideTooLate' };
+  if (outside && !outsideTiming(sim, outside, prepared.durationTicks).fetchable) return { ok: false, error: 'outsideTooLate' };
   const seasonal = sim.m5?.calendar ?? {};
   if (outside && (prepared.outsideWeather !== sim.weather.current
     || prepared.outsideProtection !== suitProtection(sim, { suit: true })

@@ -1,5 +1,6 @@
+import { carePlaces } from './clinic.js';
 import { AIR, HEAT, STRUCTURE, WATER, WORLD } from '../data/balance.js';
-import { tr } from '../data/strings.fr.js';
+import { getLanguage, tr } from '../data/strings.fr.js';
 import { roomDefinition } from '../data/rooms.js';
 import { WATER_QUALITY } from '../sim/water.js';
 import { colonistVisualPosition } from './colonists.js';
@@ -60,7 +61,8 @@ function roundedRect(ctx, x, y, width, height, radius) {
 
 function formatNumber(value, digits = 2) {
   if (!Number.isFinite(value)) return '∞';
-  return Number(value).toFixed(digits).replace('.', ',');
+  const text = Number(value).toFixed(digits);
+  return getLanguage() === 'fr' ? text.replace('.', ',') : text;
 }
 
 function drawBadge(ctx, x, y, lines, palette, cell, centered = true) {
@@ -88,17 +90,17 @@ function drawBadge(ctx, x, y, lines, palette, cell, centered = true) {
 
 function ratioLines(stress, detailed) {
   if (!stress || !Number.isFinite(stress.ratio) && stress?.ratio !== Infinity) return [];
-  const lines = [`s = ${formatNumber(stress.ratio)}`];
+  const rounded = Number(stress.ratio.toFixed(2));
+  const nearLimit = rounded !== stress.ratio && [STRUCTURE.STABLE_RATIO, STRUCTURE.FAILURE_RATIO].includes(rounded);
+  const lines = [`s = ${formatNumber(stress.ratio, nearLimit ? 3 : 2)}`];
   if (detailed && Number.isFinite(stress.span) && Number.isFinite(stress.maxSpan)) {
     lines.push(`${formatNumber(stress.span, 1)} / ${formatNumber(stress.maxSpan, 1)} m`);
   }
   return lines;
 }
 
-function drawStress(ctx, game, view, excavation) {
-  const stress = excavation.stress;
-  const lines = ratioLines(stress, view.cellSize >= 12 && excavation.h >= 3);
-  if (lines.length === 0 || excavation.state === 'collapsed') return;
+function drawStress(ctx, game, view, excavation, stress = excavation.stress, showLabel = true) {
+  if (!stress || excavation.state === 'collapsed' || (!stress.ratio && !excavation.dugCells?.length && excavation.state === 'planned')) return;
   const left = view.sx(excavation.x);
   const top = view.sy(excavation.y);
   const width = excavation.w * view.cellSize;
@@ -120,7 +122,10 @@ function drawStress(ctx, game, view, excavation) {
   if (accessible) { ctx.clip(); drawThresholdPattern(ctx, left, top, width, height, level); }
   ctx.restore();
   const badgeY = top + Math.max(2, view.cellSize * 0.18);
-  if (width >= 32 && height >= 18) drawBadge(ctx, left + width / 2, badgeY, lines, palette, view.cellSize);
+  if (showLabel && width >= 32 && height >= 18) {
+    const lines = ratioLines(stress, view.cellSize >= 12 && excavation.h >= 3);
+    if (lines.length) drawBadge(ctx, left + width / 2, badgeY, lines, palette, view.cellSize);
+  }
 }
 
 function normalizedDrag(drag) {
@@ -164,7 +169,7 @@ function doubleArrow(ctx, x1, y1, x2, y2, color) {
   ctx.restore();
 }
 
-function drawGhostDimensions(ctx, view, stress, left, top, width, height, accessible = false) {
+function drawGhostDimensions(ctx, view, stress, left, top, width, height, accessible, shaft) {
   const palettes = accessible ? { green: accessiblePalette(0), yellow: accessiblePalette(2), red: accessiblePalette(3) } : COLORS;
   const right = left + width;
   const bottom = top + height;
@@ -184,6 +189,8 @@ function drawGhostDimensions(ctx, view, stress, left, top, width, height, access
   doubleArrow(ctx, left, horizontalY, right, horizontalY, palettes[spanColor].stroke);
   drawBadge(ctx, left + width / 2, horizontalY + 5, [tr('spanDimension', { value: formatNumber(stress.span, 1) })], palettes[spanColor], 11);
 
+  // A shaft hangs from its walls. Its slab factor is always 1.
+  if (shaft) return;
   const offset = Math.max(28, view.cellSize * 0.8);
   const onRight = right + offset + 60 < view.width;
   const verticalX = onRight ? right + offset : left - offset;
@@ -206,6 +213,44 @@ function drawGhostDimensions(ctx, view, stress, left, top, width, height, access
     value: formatNumber(stress.slab, 1),
     required: formatNumber(stress.requiredSlab, 1),
   })], palettes[slabColor], 11);
+}
+
+// A pair of rooms at the same elevation can become one ceiling. Extend
+// the dimension line only if the two outer edges give exactly its span.
+function sharedRoof(game, drag, stress) {
+  if (stress.span <= drag.w || !stress.neighborRisk?.length) return drag;
+  let left = drag.x;
+  let right = drag.x + drag.w;
+  for (const risk of stress.neighborRisk) {
+    const room = game.sim.excavation(risk.id);
+    if (!room || room.y !== drag.y || !['room', 'quarry'].includes(room.kind)) continue;
+    left = Math.min(left, room.x);
+    right = Math.max(right, room.x + room.w);
+  }
+  return right - left === stress.span ? { x: left, w: right - left } : drag;
+}
+
+// Keep the numbers clear of the rooms already occupied by the shelter.
+function drawingBadge(game, view, x, y, width, height, badgeWidth, badgeHeight) {
+  const half = badgeWidth / 2;
+  const center = x + width / 2;
+  const margin = 8;
+  const hud = game.camera?.screenHudHeight ?? 0;
+  const above = y - view.cellSize - badgeHeight - margin;
+  const choices = [
+    [center, above],
+    [x - half - margin, y],
+    [x + width + half + 2 * margin, y + margin],
+    [center, y + height + Math.max(18, view.cellSize * .65) + 32],
+  ];
+  for (const [cx, top] of choices) {
+    if (cx - half < margin || cx + half > view.width - margin || top < hud || top + badgeHeight > view.height) continue;
+    const covered = (game.sim.excavations ?? []).some(room => room.state !== 'collapsed'
+      && view.sx(room.x + room.w) > cx - half && view.sx(room.x) < cx + half
+      && view.sy(room.y + room.h) > top && view.sy(room.y) < top + badgeHeight);
+    if (!covered) return [cx, top];
+  }
+  return [clamp(center, half, view.width - half), Math.max(hud, above)];
 }
 
 function drawGhost(ctx, game, view) {
@@ -255,16 +300,21 @@ function drawGhost(ctx, game, view) {
     const badgeCell = Math.max(11, view.cellSize);
     const fontSize = clamp(badgeCell * .5, 10, 15);
     const badgeHeight = fontSize * (lines.length * 1.28 + .65);
-    // Leave the actual ceiling row visible beneath the numerical prospect.
-    const roofTop = valid && game.tool.kind !== 'shaft' ? top - view.cellSize : top;
-    const badgeY = roofTop - badgeHeight - 7 >= 0 ? roofTop - badgeHeight - 7 : top + 5;
-    drawBadge(ctx, left + width / 2, badgeY, lines, palette, badgeCell);
+    ctx.save();
+    ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+    const badgeWidth = Math.max(...lines.map(line => ctx.measureText(line).width)) + fontSize * 1.1;
+    ctx.restore();
+    const [badgeX, badgeY] = drawingBadge(game, view, left, top, width, height, badgeWidth, badgeHeight);
+    drawBadge(ctx, badgeX, badgeY, lines, palette, badgeCell);
   }
   if (accessible) {
     ctx.save(); traceShape(ctx, left, top, width, height, shape); ctx.clip();
     drawThresholdPattern(ctx, left, top, width, height, level); ctx.restore();
   }
-  if (valid) drawGhostDimensions(ctx, view, stress, left, top, width, height, accessible);
+  if (valid) {
+    const roof = sharedRoof(game, drag, stress);
+    drawGhostDimensions(ctx, view, stress, view.sx(roof.x), top, roof.w * view.cellSize, height, accessible, game.tool.kind === 'shaft');
+  }
 }
 
 function drawExcavationSelection(ctx, view, excavation, now) {
@@ -285,9 +335,10 @@ function drawExcavationSelection(ctx, view, excavation, now) {
 function drawColonistSelection(ctx, game, view, id) {
   const colonist = game.sim.colonists.find((person) => person.id === id);
   if (!colonist) return;
-  const placement = colonistVisualPosition(game.sim, colonist, view.alpha ?? 0, game.renderTime ?? view.now);
+  const clinic = colonist.task==='caring' ? carePlaces(game.sim,colonist.id) : null;
+  const placement = colonistVisualPosition(game.sim, colonist, view.alpha ?? 0, game.renderTime ?? view.now, null,null,null,clinic);
   const x = view.sx(placement.x);
-  const height = placement.options.pose === 'sleep' ? .65 : 1.95;
+  const height = placement.options.pose === 'sleep' ? .65 : placement.chair ? 1.6 : 1.95;
   const headY = placement.y - height * placement.cellScale * placement.artScale;
   ctx.save();
   ctx.strokeStyle = '#f5df9e';
@@ -567,15 +618,28 @@ export function drawOverlays(ctx, game, view) {
   if (game.options?.reduceMotion) view = { ...view, now: 0 };
   drawEnvironmentOverlay(ctx, game, view);
   drawRadiationOverlay(ctx, game, view);
-  if (game.overlay === 'constraints' || game.debug) {
-    for (const excavation of game.sim.excavations ?? []) drawStress(ctx, game, view, excavation);
+  const drawing = game.drag && game.tool?.type === 'dig';
+  const site = game.ui?.selectionPanel?.digReading;
+  const selected = site && game.selection?.type === 'excavation' && game.selection.id === site.order.excavationId;
+  const forecast = drawing ? game.currentPreview : selected ? site : null;
+  const constraints = game.overlay === 'constraints' || game.debug;
+  if (constraints || (forecast && game.overlay === 'none')) {
+    for (const excavation of game.sim.excavations ?? []) {
+      const projected = forecast?.order?.excavationId === excavation.id ? forecast
+        : forecast?.neighborRisk?.find(risk => risk.id === excavation.id);
+      if (!constraints && !projected) continue;
+      // While drawing, all numerical badges belong to the drawing. A
+      // coloured outline links each affected neighbour to the side panel.
+      const currentDanger = !drawing && excavation.stress?.ratio > projected?.ratio;
+      drawStress(ctx, game, view, excavation, currentDanger ? excavation.stress : projected ?? excavation.stress, constraints && !drawing);
+    }
   }
   drawGhost(ctx, game, view);
   drawM6Geologist(ctx, game, view);
-  if (game.selection?.type === 'excavation') {
+  if (!drawing && game.selection?.type === 'excavation') {
     const excavation = game.sim.excavation(game.selection.id);
     if (excavation) drawExcavationSelection(ctx, view, excavation, view.now);
-  } else if (game.selection?.type === 'colonist') {
+  } else if (!drawing && game.selection?.type === 'colonist') {
     drawColonistSelection(ctx, game, view, game.selection.id);
   }
   drawHover(ctx, game, view);

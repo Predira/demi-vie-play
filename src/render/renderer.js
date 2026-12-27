@@ -5,9 +5,10 @@ import { drawTerrain } from './terrain.js';
 import { drawRubble } from './rubble.js';
 import { drawWater } from './water.js';
 import { drawRooms } from './rooms.js';
-import { drawColonists } from './colonists.js';
+import { drawColonists, drawTrackingLabel } from './colonists.js';
 import { drawEffects, drawExcavationHighlights, collapseShake } from './effects.js';
 import { drawLighting } from './lighting.js';
+import { drawSurvey } from './survey.js';
 import { drawOverlays } from './overlays.js';
 import { drawM5World } from './m5.js';
 import { colorblindEnabled } from './overlayPalette.js';
@@ -76,7 +77,7 @@ export class Renderer {
     const season = game.sim.m5?.calendar?.season ?? ['spring', 'summer', 'autumn', 'winter'][Math.floor((day % 360) / 90)];
     const hotspots = game.sim.radiation?.hotspots ?? [];
     const weather = game.sim.weather?.current ?? 'clear';
-    drawSurface(ctx, rect, view.cellSize, { seed: game.sim.seed, years, season, weather, t: motionTime, hotspots, surfaceTemperature: surfaceTemperature(day) });
+    drawSurface(ctx, rect, view.cellSize, { seed: game.sim.seed, tick: game.sim.tick, years, season, weather, t: motionTime, hotspots, surfaceTemperature: surfaceTemperature(day) });
     for (const structure of game.sim.surface?.structures ?? []) {
       drawSurfaceStructure(ctx, structure.type, view.sx(structure.x), horizon, view.cellSize, {
         state: structure.state, active: structure.state === 'built', years, season, weather, t: motionTime,
@@ -93,18 +94,21 @@ export class Renderer {
     drawRooms(ctx, game, view);
     drawColdRooms(ctx, game, view);
     drawWater(ctx, game, view);
-    drawColonists(ctx, game, view);
+    const people = drawColonists(ctx, game, view);
     drawEffects(ctx, game, view);
     drawM5World(ctx, game, view);
-    drawLighting(ctx, game, view);
+    drawLighting(ctx, game, view, people);
     drawWellContamination(ctx, game, view);
-    drawExcavationHighlights(ctx, game, view);
+    if (!game.camera.observing) drawExcavationHighlights(ctx, game, view);
     ctx.restore();
+    if (game.camera.observing) return;
+    drawSurvey(ctx, game, view);
     drawOverlays(ctx, game, view);
     drawHazards(ctx, game, view);
     drawDangerPreview(ctx, game, view);
     drawAquiferPreview(ctx, game, view);
     drawSupportAdvice(ctx, game, view);
     drawShaftSky(ctx, game, view);
+    drawTrackingLabel(ctx, game, view);
   }
 }

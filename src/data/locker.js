@@ -11,7 +11,7 @@ export const LOCKER_HISTORY_LIMIT = 5;
 export const LOCKER_DETAIL_HOLD_MS = 500;
 export const LOCKER_MOOD_CODES = Object.freeze([
   'sleptWell', 'darkRoom', 'coldRoom', 'hotRoom', 'badAir', 'hungry', 'starving',
-  'thirsty', 'tired', 'lonely', 'noPrivacy', 'noPurpose', 'neglected', 'noCommons',
+  'thirsty', 'tired', 'lonely', 'noPrivacy', 'noPurpose', 'neglected', 'noCommons', 'workCommons',
   'law', 'research', 'trait', 'relationship', 'mourning', 'birth', 'chapel', 'whitewash', 'crisis',
 ]);
 
@@ -52,6 +52,7 @@ export const LOCKER_TEXT_FR = Object.freeze({
   lockerMood_noPrivacy: 'J’ai besoin d’un moment à moi.', lockerMood_noPurpose: 'Je voudrais me sentir utile.',
   lockerMood_neglected: 'J’ai l’impression qu’on ne fait plus rien ensemble.',
   lockerMood_noCommons: 'Il nous manque un endroit pour nous retrouver.',
+  lockerMood_workCommons: 'À la grande table, il y a toujours quelqu’un qui me garde une place.',
   lockerMood_law: 'Nos règles me donnent confiance.', lockerMood_law_negative: 'Nos règles me pèsent.',
   lockerMood_research: 'Ce qu’on apprend me donne de l’espoir.',
   lockerMood_trait: 'Je trouve la force d’avancer.', lockerMood_trait_negative: 'Ce n’est pas dans ma nature de trouver tout facile.',
@@ -118,6 +119,7 @@ export const LOCKER_TEXT_EN = Object.freeze({
   lockerMood_noPrivacy: 'I need a moment to myself.', lockerMood_noPurpose: 'I want to feel useful.',
   lockerMood_neglected: 'It feels as if we never do anything together anymore.',
   lockerMood_noCommons: 'We need somewhere to spend time together.',
+  lockerMood_workCommons: 'Someone always saves me a seat at the long table.',
   lockerMood_law: 'Our rules give me confidence.', lockerMood_law_negative: 'Our rules weigh on me.',
   lockerMood_research: 'What we learn gives me hope.',
   lockerMood_trait: 'I can find the strength to keep going.', lockerMood_trait_negative: 'Finding things easy has never come naturally to me.',

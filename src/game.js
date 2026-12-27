@@ -3,6 +3,8 @@ import { createScenario } from './data/scenarios.js';
 import { Sim } from './sim/sim.js';
 import { Camera } from './render/camera.js';
 import { Renderer } from './render/renderer.js';
+import { parseShelter, trialProfile } from './ui/shelterStore.js';
+import { ShelterBook } from './ui/shelters.js';
 import { UI } from './ui/hud.js';
 import { InputController } from './ui/input.js';
 import { updateStructure } from './sim/structure.js';
@@ -24,6 +26,29 @@ export const AUTOSAVE_SECONDS = 60;
 export function pausedAlpha(game) {
   const hold = game.pauseHold;
   return hold && hold.sim === game.sim && hold.tick === game.sim.tick ? hold.alpha : 1;
+}
+
+function restoreState(game, loaded, announce = false) {
+  // Loading from the playing field preserves its clock. At the title the
+  // clock is stopped, so remember a saved pause before syncing that clock.
+  game.loadedPaused = loaded.m6?.notebook?.speed === 0;
+  game.sim = loaded;
+  setM6Speed(loaded, game.speed);
+  game.lastSavedDay = Math.floor(loaded.tick / TIME.TICKS_PER_DAY);
+  game.lastSaveTime = game.renderTime;
+  game.selection = null;
+  game.currentPreview = null;
+  game.tool = { type:'select' };
+  game.drag = null;
+  game.overlay = 'none';
+  game.showAquifers = false;
+  game.accumulator = 0;
+  game.pauseHold = null;
+  game.veilleeClock?.cancel();
+  game.input?.cancel?.();
+  game.camera?.follow?.(null);
+  if (announce) loaded.log('info', 'eventLoaded');
+  game.ui.refresh?.();
 }
 
 export class Game {
@@ -56,6 +81,7 @@ export class Game {
     this.overlay = 'none';
     this.lastSavedDay = Math.floor(this.sim.tick / TIME.TICKS_PER_DAY);
     this.lastSaveTime = null;
+    this.shelters = new ShelterBook(this);
     this.ui = new UI(this);
     this.input = new InputController(this, canvas);
     this.audio = createAudio(this);
@@ -101,6 +127,8 @@ export class Game {
       this.steppedTick = this.sim.tick;
     }
     if (this.sim.exodus?.result && this.speed !== 0) this.setSpeed(0);
+    this.ui.observer?.update();
+    this.challenge?.update();
     if (this.sim.emergency) {
       // A red alert brings a faster game down to "Travailler" (the former x1).
       // A player already slower, at "Vivre", stays there.
@@ -121,6 +149,7 @@ export class Game {
       this.saveLocal(false);
     }
     this.syncViewport();
+    this.camera.updateFollow?.(this.sim, this.ui.observer?.active ? this.ui.observer.subject : this.selection);
     this.camera.update(dt);
     this.input.update?.(dt);
     // Draw people between the last two ticks at the share of the next tick
@@ -189,6 +218,7 @@ export class Game {
   }
 
   startNewGame({ seed = 1, storyteller = 'chroniqueur', leftOutside = false, seededIdentities = false, veillee = false } = {}) {
+    this.shelters?.beforeSwitch('new');
     this.sim = new Sim(seed, { storyteller, leftOutside, seededIdentities, veillee });
     updateStructure(this.sim);
     this.accumulator = 0;
@@ -220,6 +250,7 @@ export class Game {
   }
 
   setTool(tool) {
+    if (tool.type !== 'select') this.camera?.follow?.(null);
     this.tool = { ...tool };
     this.currentPreview = null;
     this.input.cancel?.();
@@ -236,34 +267,42 @@ export class Game {
   }
 
   select(selection) {
+    if (!selection || selection.type !== 'colonist' || selection.id !== this.selection?.id) this.camera?.follow?.(null);
     this.selection = selection;
+    if (selection && this.ui.m6Panels && !this.sim.veillee?.session) this.ui.m6Panels.notebookHidden = true;
     this.ui.refresh?.();
   }
 
   saveLocal(notify = true) {
+    let serialized;
     try {
-      localStorage.setItem(M6.SAVE_KEY, this.sim.serialize());
+      serialized = this.sim.serialize();
+      if (trialProfile) {
+        this.lastSaveTime = this.renderTime;
+        this.shelters.rescue(serialized, notify);
+        return true;
+      }
+      localStorage.setItem(M6.SAVE_KEY, serialized);
+      this.shelters?.localSaved();
       this.lastSaveTime = this.renderTime;
       if (notify) this.sim.log('info', 'eventSaved');
       return true;
     } catch {
-      this.ui.toast?.('saveError');
+      if (this.shelters && serialized) this.shelters.rescue(serialized, notify);
+      else this.ui.toast?.('saveError');
       return false;
     }
   }
 
   loadLocal() {
     try {
+      if (trialProfile) throw new Error('missing');
       const serialized = localStorage.getItem(M6.SAVE_KEY);
       if (!serialized) throw new Error('missing');
-      this.sim = Sim.deserialize(serialized);
-      setM6Speed(this.sim, this.speed);
-      this.lastSavedDay = Math.floor(this.sim.tick / TIME.TICKS_PER_DAY);
-      this.lastSaveTime = this.renderTime;
-      this.selection = null;
-      this.currentPreview = null;
-      this.sim.log('info', 'eventLoaded');
-      this.ui.refresh?.();
+      const loaded = Sim.deserialize(parseShelter(serialized));
+      if (!this.m6Shell?.titleVisible) this.shelters?.beforeSwitch('load');
+      if (this.shelters) this.shelters.keptOnQuit = false;
+      restoreState(this, loaded, true);
       return true;
     } catch {
       this.ui.toast?.('loadError');
@@ -271,15 +310,10 @@ export class Game {
     }
   }
 
-  importSave(serialized) {
-    const loaded = Sim.deserialize(serialized);
-    this.sim = loaded;
-    setM6Speed(this.sim, this.speed);
-    this.lastSavedDay = Math.floor(this.sim.tick / TIME.TICKS_PER_DAY);
-    this.lastSaveTime = this.renderTime;
-    this.selection = null;
-    this.currentPreview = null;
-    this.ui.refresh?.();
+  importSave(serialized, { protect = true } = {}) {
+    const loaded = Sim.deserialize(parseShelter(serialized));
+    if (protect) this.shelters?.beforeSwitch('loadFile', serialized);
+    restoreState(this, loaded);
   }
 
   screenshot() {

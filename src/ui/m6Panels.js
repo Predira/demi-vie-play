@@ -1,7 +1,9 @@
 import { getLanguage, tr } from '../data/strings.fr.js';
 import { SOUVENIR_DEFINITIONS } from '../data/souvenirs.js';
+import { GUIDE_FIRST } from '../data/objectives.js';
+import { activeGoalActions, goalRoom, openChapters } from './chapters.js';
 import { notebookModel } from '../sim/objectives.js';
-import { waterChainModel } from '../sim/waterChain.js';
+import { waterOutlook } from '../sim/waterChain.js';
 import { calendarDate, excavationDisplayName, RESERVE_HORIZON_DAYS } from './models.js';
 import { formatNumber } from './tooltips.js';
 import { outsideNotebookPanel, outsideNotebookSignature, refreshOutsideNotebook } from './leftOutside.js';
@@ -15,7 +17,8 @@ const initialNotebookPage = (sim) => sim.leftOutside?.items.some((item) => ['ava
   ? 'outside' : 'objectives';
 
 export function notebookPanel(model, hasOutside = false, veilleeReminder = '') {
-  const entries = model.entries.map((entry) => `<li class="${entry.completed ? 'completed' : ''}" data-objective-id="${escapeHtml(entry.id)}">
+  const guiding = GUIDE_FIRST.includes(model.active);
+  const entries = model.entries.map((entry) => `<li class="${entry.completed ? 'completed' : entry.id === model.active ? 'priority' : ''}" data-objective-id="${escapeHtml(entry.id)}">
     <span class="m6-objective-check" aria-hidden="true">${entry.completed ? '✓' : '○'}</span>
     <div><strong>${escapeHtml(tr(entry.textKey))}</strong>
     <small>${escapeHtml(tr(entry.completed ? entry.donePhraseKey : entry.hintKey))}</small>
@@ -24,11 +27,15 @@ export function notebookPanel(model, hasOutside = false, veilleeReminder = '') {
   return `<section id="m6-notebook" class="m6-notebook" aria-label="${escapeHtml(tr('m6Notebook'))}">
     <div class="m6-panel-heading"><div><span class="eyebrow">${escapeHtml(tr('m6NotebookElder'))}</span><h2>${escapeHtml(tr('m6Notebook'))}</h2></div>
     <button type="button" class="icon-button" data-m6-action="toggleNotebook" aria-label="${escapeHtml(tr('m6HideNotebook'))}">×</button></div>
-    <p class="m6-elder-voice">${escapeHtml(tr('m6NotebookIntro'))}</p>
+    <p class="m6-elder-voice">${escapeHtml(model.chapter ? tr('chapterFocus',{name:tr('chapter_' + model.chapter)}) : tr(model.active === null ? 'chapterAll' : 'm6NotebookIntro'))}</p>
     ${veilleeReminder}
     ${hasOutside ? `<button type="button" class="wide" data-m6-action="outsidePage">${escapeHtml(tr('outsideTitle'))}</button>` : ''}
+    ${model.entries.some(entry => ['digRoom', 'findWater'].includes(entry.id) && !entry.completed) ? `<button class="wide" type="button" data-m6-action="showWater">${tr('v2ShowWater')}</button>`
+      : model.entries.some(entry => entry.id === 'filterWater' && !entry.completed) ? `<button class="wide" type="button" data-m6-action="planFilter">${tr('v2FitPlant')} · ${tr('v2PlanRoom')}</button>` : ''}
+    ${model.total && !guiding ? activeGoalActions(model) : ''}
     <ol class="m6-objective-list">${entries}</ol>
     ${model.suggestion ? `<p class="m6-notebook-suggestion" data-m6-suggestion="${escapeHtml(model.suggestion.objectiveId)}"><strong>${escapeHtml(tr('m6NotebookIdea'))}</strong> ${escapeHtml(tr(model.suggestion.textKey))}</p>` : ''}
+    ${model.total && guiding ? '<button type="button" class="wide" data-m6-action="chapters">'+tr('chapterOpen',model)+'</button>' : ''}
     <button type="button" class="wide" data-m6-action="souvenirs">${escapeHtml(tr('m6Souvenirs'))}</button>
   </section>`;
 }
@@ -144,6 +151,12 @@ export function waterPanel(model, excavations = []) {
     ? `<p class="m6b-water-depletion" data-filtration-stop="${escapeHtml(model.filtrationStop)}">${escapeHtml(tr(stopKey))}</p>` : '';
   return `<section class="m6b-water-panel" data-water-panel aria-label="${escapeHtml(tr('m6bWaterPanel'))}">
     <div class="m6-panel-heading panel-heading"><div><span class="eyebrow">${escapeHtml(tr('m6bWaterPanelSubtitle'))}</span><h2>${escapeHtml(tr('m6bWaterPanel'))}</h2></div><button type="button" class="icon-button" data-m6-action="closeWater" aria-label="${escapeHtml(tr('close'))}">×</button></div>
+    ${model.adviceKey ? `<p class="water-advice">${escapeHtml(tr(model.adviceKey, model.adviceParams))}</p>` : ''}
+    ${model.openingEstimate ? `<p class="menu-note">${escapeHtml(tr('v2WaterOpening'))}</p>` : ''}
+    <div class="water-actions">
+      <button type="button" data-m6-action="showWater">${tr('v2ShowWater')}</button>
+      <button type="button" data-m6-action="planFilter">${tr('v2FitPlant')}</button>
+    </div>
     <div class="facts m6b-water-summary">
       ${waterFact(tr('m6bDrinkingWater'), waterUnits(model.drinkingWater))}
       ${waterFact(tr('m6bCleanDays'), waterDays(model.cleanReserveDays, 'm6bNoEnd'))}
@@ -222,6 +235,8 @@ export class M6Panels {
     this.game.ui?.tokenBoard?.close?.();
     // A load may replace the Sim before the next UI refresh.
     if (this.sim !== this.game.sim) this.refresh();
+    this.modal = null;
+    this.waterOpen = false;
     this.notebookPage = 'veillee';
     this.notebookHidden = false;
     this.refresh(true);
@@ -244,6 +259,18 @@ export class M6Panels {
     } else if (action === 'outsidePage' && this.game.sim.leftOutside) {
       this.notebookPage = 'outside';
       this.notebookHidden = false;
+    } else if (action === 'showWater' || action === 'planFilter') {
+      this.notebookHidden = true;
+      this.waterOpen = false;
+      this.ui.buildMenu.planFor(action === 'showWater' ? 'well' : 'filterPlant');
+    } else if (action === 'chapters') {
+      openChapters(this.game);
+      return true;
+    } else if (action === 'planGoal') {
+      const room = goalRoom(button?.dataset?.goal);
+      if (!room) return false;
+      this.waterOpen = false;
+      this.ui.buildMenu.planFor(room);
     } else if (action === 'outsideObjectives') {
       this.notebookPage = 'objectives';
     } else if (action === 'outsideFetch') {
@@ -296,7 +323,7 @@ export class M6Panels {
     const outside = this.outsideHtml;
     const veillee = this.notebookPage === 'veillee' && !this.notebookHidden ? veilleeNotebookPanel(this.sim) : '';
     const reminder = veilleeReminderMarkup(this.sim);
-    const water = this.waterOpen ? waterChainModel(this.sim) : null;
+    const water = this.waterOpen ? waterOutlook(this.sim) : null;
     const signature = JSON.stringify({ notebook, outside: outsideSignature, veillee, reminder, language: getLanguage(), notebookPage: this.notebookPage, hidden: this.notebookHidden, modal: this.modal, waterOpen: this.waterOpen, water, souvenirs: this.sim.m6?.souvenirs ?? [] });
     if (!force && signature === this.signature) {
       if (outside) refreshOutsideNotebook(this.slots?.notebook ?? this.root, this.sim);
@@ -318,7 +345,9 @@ export class M6Panels {
       if (html === this.slotHtml[name]) continue;
       const slot = this.slots[name];
       // Rewriting a panel the player has scrolled keeps it where it was.
-      const scrolled = slot.firstElementChild?.scrollTop ?? 0;
+      const priorPage = slot.firstElementChild;
+      const scrolled = priorPage?.scrollTop ?? 0;
+      const outsideItem = priorPage?.querySelector?.('[data-outside-item]:has(details[open])')?.dataset?.outsideItem;
       const focused = globalThis.document?.activeElement;
       const focusedAction = slot.contains?.(focused) ? focused?.dataset?.m6Action : null;
       const focusedId = focused?.dataset?.outsideId;
@@ -326,7 +355,13 @@ export class M6Panels {
       const focusedChoiceIndex = focused?.dataset?.choiceIndex;
       slot.innerHTML = html;
       this.slotHtml[name] = html;
-      if (scrolled && slot.firstElementChild) slot.firstElementChild.scrollTop = scrolled;
+      if (outsideItem) {
+        const keep = slot.querySelector?.(`[data-outside-item="${outsideItem}"][data-outside-status="available"] details`);
+        if (keep) keep.open = true;
+      }
+      if (scrolled && slot.firstElementChild && priorPage?.className === slot.firstElementChild.className) {
+        slot.firstElementChild.scrollTop = scrolled;
+      }
       if (focusedAction) {
         const selector = `[data-m6-action="${focusedAction}"]${focusedId ? `[data-outside-id="${focusedId}"]` : ''}`
           + (focusedSubjectId !== undefined ? `[data-dilemma-id="${focusedSubjectId}"]` : '')

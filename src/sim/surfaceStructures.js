@@ -1,6 +1,7 @@
 import { SURFACE_STRUCTURES, SURFACE_SLOTS } from '../data/surface.js';
 import { PEOPLE } from '../data/people.js';
-import { TIME } from '../data/balance.js';
+import { NEEDS, TIME, WORK } from '../data/balance.js';
+import { SURFACE_BREAK } from '../data/v2Reserves.js';
 import { addToStock, createStock, hasResources, reserveStock, spendResources } from './resources.js';
 import { baseRadiationRate, hotspotAt, surfaceDoseRate, suitProtection } from './radiation.js';
 import { revealSurfaceSites, siteDefinition } from './surface.js';
@@ -10,16 +11,64 @@ export function builtSurfaceStructure(sim, type) {
   return (sim.surface?.structures ?? []).find((structure) => structure.type === type && structure.state === 'built') ?? null;
 }
 
+function paidDrink(person) {
+  return person.personal?.phase === 'drinking'
+    || (person.idleActivity?.type === 'drink' && person.idleActivity.phase === 'active');
+}
+
+// Preview the risk immediately. Only recall workers once they would actually
+// seek the stock downstairs, otherwise the crew would leave again unserved.
+function breakNeed(workers, ticksLeft, forecast = false) {
+  const days = (ticksLeft + SURFACE_BREAK.RETURN_HOURS * TIME.TICKS_PER_HOUR) / TIME.TICKS_PER_DAY;
+  const atRisk = (value, rate) => (forecast || value >= NEEDS.CRITICAL_NEED_THRESHOLD)
+    && value + rate * days >= SURFACE_BREAK.DAMAGE_THRESHOLD;
+  if (workers.some((person) => paidDrink(person) || atRisk(person.thirst, NEEDS.THIRST_PER_DAY))) return 'thirst';
+  if (workers.some((person) => person.personal?.phase === 'eating' || atRisk(person.hunger, WORK.HUNGER_PER_DAY))) return 'hunger';
+  return null;
+}
+
+function siteWorkers(sim, structure) {
+  return structure.colonistIds.map((id) => sim.colonists.find((person) => person.id === id))
+    .filter((person) => person && person.health > 0 && !person.dead);
+}
+
+function dispatchWorkers(sim, structure, workers) {
+  structure.crew = createSurfaceCrew(sim, {
+    id: `construction-${structure.id}`, kind: 'construction', destinationX: structure.x,
+    colonistIds: workers.map((person) => person.id),
+  });
+  delete structure.breakNeed;
+}
+
+// During a break the normal routines handle stock access, rationing, timers
+// and shortages. A rescue or expedition may use these residents meanwhile.
+function resumeWhenReady(sim, structure, workers) {
+  if (workers.some((p) => p.thirst >= NEEDS.CRITICAL_NEED_THRESHOLD || p.personal?.type === 'drink' || paidDrink(p))) {
+    structure.breakNeed = 'thirst';
+  } else if (workers.some((p) => p.hunger >= NEEDS.CRITICAL_NEED_THRESHOLD || p.personal?.type === 'eat')) {
+    structure.breakNeed = 'hunger';
+  } else if (workers.some((p) => p.surfaceCrewId || p.returningFromSurface || p.trappedIn != null || p.carriedBy != null
+    || !canJoinSurfaceCrew(sim, p))) {
+    structure.breakNeed = 'crew';
+  } else {
+    dispatchWorkers(sim, structure, workers);
+  }
+}
+
 export function previewSurfaceConstruction(sim, order) {
   const definition = SURFACE_STRUCTURES[order.structureType];
   const x = Math.round(order.x);
   if (!definition || !SURFACE_SLOTS.includes(x)) return { ok: false, error: 'invalidPlacement' };
   if (sim.surface.structures.some((structure) => structure.x === x && structure.state !== 'collapsed')) return { ok: false, error: 'overlap' };
   if (!hasResources(sim, definition.cost)) return { ok: false, error: 'noResources' };
-  const colonistIds = sim.colonists.filter((colonist) => colonist.health > 0 && !colonist.surfaceCrewId
+  const waiting = new Set(sim.surface.structures.filter((site) => site.state === 'building' && site.breakNeed)
+    .flatMap((site) => site.colonistIds));
+  const workers = sim.colonists.filter((colonist) => colonist.health > 0 && !colonist.surfaceCrewId && !waiting.has(colonist.id)
     && (colonist.age ?? PEOPLE.ADULT_AGE) >= PEOPLE.MINIMUM_WORK_AGE && canJoinSurfaceCrew(sim, colonist))
-    .slice(0, definition.crew).map((colonist) => colonist.id);
-  if (colonistIds.length < definition.crew) return { ok: false, error: 'expeditionUnavailable' };
+    .slice(0, definition.crew);
+  if (workers.length < definition.crew) return { ok: false, error: 'expeditionUnavailable' };
+  const requiredTicks = definition.workHours * TIME.TICKS_PER_HOUR;
+  const need = breakNeed(workers, requiredTicks, true);
   const protection = suitProtection(sim, { suit: true });
   const dosePerWorker = surfaceDoseRate(sim, x) * definition.workHours * (1 - protection);
   return {
@@ -28,9 +77,10 @@ export function previewSurfaceConstruction(sim, order) {
       structureType: order.structureType,
       x,
       cost: { ...definition.cost },
-      colonistIds,
+      colonistIds: workers.map((person) => person.id),
       workHours: definition.workHours,
-      requiredTicks: definition.workHours * TIME.TICKS_PER_HOUR,
+      requiredTicks,
+      ...(need && { breakNeed: need }),
       previewTick: sim.tick,
       dosePerWorker,
       risks: ['radiation'],
@@ -57,8 +107,12 @@ export function startSurfaceConstruction(sim, order) {
     colonistIds: preview.colonistIds,
     dosePreview: preview.dosePerWorker,
     paidCost: { ...preview.cost },
-    crew: createSurfaceCrew(sim, { id: `construction-${id}`, kind: 'construction', colonistIds: preview.colonistIds, destinationX: preview.x }),
+    crew: null,
   };
+  const workers = siteWorkers(sim, structure);
+  const need = breakNeed(workers, structure.requiredTicks);
+  if (need) structure.breakNeed = need;
+  else dispatchWorkers(sim, structure, workers);
   sim.surface.structures.push(structure);
   return { ok: true, structure, preview };
 }
@@ -124,7 +178,10 @@ function updateBuiltStructure(sim, structure) {
 export function updateSurfaceStructures(sim) {
   for (const structure of sim.surface.structures) {
     let phase = structure.crew ? updateSurfaceCrew(sim, structure.crew) : 'inside';
-    if (structure.state === 'building' && structure.crew?.childRecall) {
+    const waiting = structure.state === 'building' && structure.breakNeed && phase === 'inside'
+      ? siteWorkers(sim, structure) : null;
+    const underage = waiting?.some((person) => (person.age ?? PEOPLE.ADULT_AGE) < PEOPLE.MINIMUM_WORK_AGE);
+    if (structure.state === 'building' && (structure.crew?.childRecall || underage)) {
       // There is no resume order for a surface site. Refund its reserved kit and
       // free the slot while the former crew returns by the normal route.
       let stock = reserveStock(sim, sim.surface.hatch.x, sim.surface.hatch.y);
@@ -137,15 +194,34 @@ export function updateSurfaceStructures(sim) {
       }
       structure.state = 'collapsed';
       structure.cancelReason = 'underageCrew';
+      delete structure.breakNeed;
+      if (underage) sim.log('warning', 'eventSurfaceChildRecall');
       continue;
     }
-    if (structure.state === 'building' && phase === 'lost') {
+    if (structure.state === 'building' && (phase === 'lost' || waiting?.length === 0)) {
       structure.state = 'lost';
-      releaseSurfaceCrew(sim, structure.crew);
+      delete structure.breakNeed;
+      if (structure.crew) releaseSurfaceCrew(sim, structure.crew);
       continue;
     }
     if (structure.state === 'building') {
-      if (phase === 'surface' && !structure.crew.returning) structure.workTicks += 1;
+      if (structure.breakNeed) {
+        if (waiting) resumeWhenReady(sim, structure, waiting);
+        continue;
+      }
+      if (phase === 'surface' && !structure.crew.returning) {
+        // This tick was spent at the worksite. Finishing the last unit always
+        // takes the normal trip home, even if the stores have run dry.
+        structure.workTicks += 1;
+        const remaining = structure.requiredTicks - structure.workTicks;
+        if (remaining > 0) {
+          const need = breakNeed(siteWorkers(sim, structure), remaining);
+          if (need) {
+            structure.breakNeed = need;
+            sendSurfaceCrewHome(structure.crew);
+          }
+        }
+      }
       if (structure.workTicks >= structure.requiredTicks) {
         structure.workTicks = structure.requiredTicks;
         structure.state = 'built';

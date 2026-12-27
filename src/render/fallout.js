@@ -1,7 +1,9 @@
 import { TIME, WATER, WORLD } from '../data/balance.js';
 import { MATERIAL } from '../data/materials.js';
+import { WEATHER } from '../data/surface.js';
+import { currentWaterTableDepth } from '../sim/groundwater.js';
 import { falloutFrontDepth, shallowWaterContaminated, wellOutlook } from '../sim/water.js';
-import { aquiferPreviewHint } from '../sim/waterChain.js';
+import { aquiferPreview } from '../sim/waterChain.js';
 import { colorblindEnabled } from './overlayPalette.js';
 
 // Display snapshots are never attached to Sim or World. Geological sampling is
@@ -148,22 +150,22 @@ export function aquiferPreviewModel(game) {
   if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
   x = Math.floor(x); y = Math.floor(y); w = Math.floor(w); h = Math.floor(h);
   const sim = game.sim, world = sim.world, hour = Math.floor(sim.tick / TIME.TICKS_PER_HOUR);
-  const key = `${x}/${y}/${w}/${h}/${hour}/${world.revision}`;
+  // Drawing or cancelling a shaft while paused changes future contacts
+  // without changing a single terrain cell or advancing the clock.
+  const plans = (sim.excavations ?? []).filter((room) => room.state === 'planned' || room.state === 'digging');
+  const blackRain = Math.max(sim.weather?.nappeContamination ?? 0, sim.radiation?.waterContamination ?? 0)
+    >= WEATHER.NAPPE_CONTAMINATION_THRESHOLD;
+  // Only a threshold inside the actual contact rows can change the risk
+  // during this hour. Vertically unrelated fronts keep the same sample.
+  const front = Math.max(y - 1, Math.min(y + h + 1, WORLD.SURFACE_Y + Math.ceil(falloutFrontDepth(sim))));
+  const key = [x, y, w, h, hour, world.revision, world.visibilityRevision, currentWaterTableDepth(sim),
+    front, blackRain, ...plans.map((room) => room.id)].join('/');
   const old = previews.get(sim);
   if (old?.key === key) return old.model;
-  const hint = aquiferPreviewHint(sim, { x, y, w, h });
-  const contacts = [];
-  if (hint) for (let yy = Math.max(WORLD.SURFACE_Y, y - 1); yy <= Math.min(world.height - 1, y + h); yy++) {
-    for (let xx = Math.max(0, x - 1); xx <= Math.min(world.width - 1, x + w); xx++) {
-      if (!world.isVisible(xx, yy) || !world.isSolid(xx, yy)) continue;
-      const material = world.material(xx, yy);
-      if (material !== MATERIAL.SAND && material !== MATERIAL.SANDSTONE) continue;
-      const protectedWater = material === MATERIAL.SANDSTONE || yy - WORLD.SURFACE_Y >= WATER.CONTAMINATED_DEPTH;
-      contacts.push({ x: xx, y: yy, material, protected: protectedWater,
-        radioactive: !protectedWater && shallowWaterContaminated(sim, yy) });
-    }
-  }
-  const model = hint && contacts.length ? { ...hint, contacts } : null;
+  const survey = aquiferPreview(sim, { x, y, w, h }, { visibleOnly: true });
+  // The drawing marks the earliest risk. A dashed perimeter distinguishes
+  // a conditional warning from a known exposed contact, even without color.
+  const model = survey?.unshielded ?? survey;
   previews.set(sim, { key, model, samples: (old?.samples ?? 0) + 1 });
   return model;
 }
@@ -193,8 +195,10 @@ export function drawAquiferPreview(ctx, game, view) {
     const x = view.sx(contact.x), y = view.sy(contact.y);
     const ink = contact.radioactive ? colors.water : contact.protected ? colors.safe : colors.soon;
     ctx.globalAlpha = .22 + pulse * .16; ctx.fillStyle = ink; ctx.fillRect(x, y, cell, cell);
+    ctx.setLineDash(contact.uncertain ? [Math.max(2,cell*.17), Math.max(1.5,cell*.11)] : []);
     ctx.globalAlpha = pulse; ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1.2, cell * .055);
     ctx.strokeRect(x + 1, y + 1, Math.max(1, cell - 2), Math.max(1, cell - 2));
+    ctx.setLineDash([]);
     ctx.beginPath();
     if (contact.radioactive) {
       ctx.moveTo(x + cell * .15, y + cell * .82); ctx.lineTo(x + cell * .82, y + cell * .15);
@@ -210,7 +214,7 @@ export function drawAquiferPreview(ctx, game, view) {
     // mixed aquifer radioactive even while its deeper grains are still clean.
     // Never move that warning onto an unobserved contact to bypass the fog.
     const matchesHint = model.key === 'm6bAquiferRadioactive' ? contact.radioactive
-      : ['m6bAquiferSandstone', 'm6bAquiferDeep'].includes(model.key) ? contact.protected
+      : ['m6bAquiferSandstone', 'm6bAquiferDeep', 'm6bAquiferProtected'].includes(model.key) ? contact.protected
       : !contact.radioactive && !contact.protected;
     if (matchesHint && (!emblem || contact.y > emblem.y)) emblem = contact;
   }
@@ -220,7 +224,12 @@ export function drawAquiferPreview(ctx, game, view) {
     ctx.globalAlpha = 1; ctx.fillStyle = '#141e24'; ctx.beginPath(); ctx.arc(x, y, r * 1.4, 0, TAU); ctx.fill();
     if (emblem.radioactive) radiationMark(ctx, x, y, r, ink);
     else if (emblem.protected) shield(ctx, x, y, r * .85, ink);
-    else {
+    else if (emblem.uncertain && model.key === 'v2UnknownShield') {
+      ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1.1, cell * .045);
+      ctx.beginPath(); ctx.arc(x, y-r*.32, r*.47, Math.PI, 2.45*Math.PI);
+      ctx.lineTo(x, y+r*.33); ctx.stroke();
+      ctx.fillStyle = ink; ctx.beginPath(); ctx.arc(x, y+r*.74, r*.13, 0, TAU); ctx.fill();
+    } else {
       ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1.1, cell * .045);
       ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.moveTo(x, y - r * .65);
       ctx.lineTo(x, y); ctx.lineTo(x + r * .6, y + r * .2); ctx.stroke();

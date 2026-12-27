@@ -1,3 +1,4 @@
+import { brokenLine, distantPlant } from './horizon.js';
 import { P, TAU, clamp, hash } from './palette.js';
 import { box, ellipse, gradient, line, poly } from './primitives.js';
 import { STRUCTURE_IDS, WEATHER_IDS } from './data/world-catalog.js';
@@ -166,11 +167,19 @@ function paintLandscape(c,w,h,cell,horizon,years,season,seed,skyColors,snow=null
   if(snow!==null)p.snow=snow;
   if(skyColors?.top?.length===3&&skyColors?.bottom?.length===3){p.skyTop=skyColors.top;p.skyBottom=skyColors.bottom;}
   const sky=gradient(c,0,0,0,horizon,rgb(p.skyTop),rgb(p.skyBottom));c.fillStyle=sky;c.fillRect(0,0,w,h);
-  const sunX=w*(.68+hash(seed,6)*.12),sunY=horizon*.25,sunR=cell*(.55+clamp(years/5)*.25);
-  const glow=c.createRadialGradient(sunX,sunY,sunR*.2,sunX,sunY,sunR*4);
-  const sunshine=(season===2?.27:season===3?.65:1)*(.22+years*.035);
-  glow.addColorStop(0,rgba([244,227,179],sunshine));glow.addColorStop(1,'rgba(244,227,179,0)');ellipse(c,sunX,sunY,sunR*4,sunR*4,glow);
-  ellipse(c,sunX,sunY,sunR,sunR,rgba([242,229,189],sunshine));
+  if (skyColors?.cycle) {
+    // All moving light is drawn after the static background. Keep the same
+    // scene resident through dawn and nightfall, even at the fastest speed.
+    const skyTop = gradient(c,0,0,0,horizon*.7,'#10203868','#22253500');
+    c.fillStyle=skyTop;c.fillRect(0,0,w,horizon*.7);
+    distantPlant(c,w*.414,horizon-cell*1.35,cell*6.2,clamp(years/4));
+  } else {
+    const sunX=w*(.68+hash(seed,6)*.12),sunY=horizon*.25,sunR=cell*(.55+clamp(years/5)*.25);
+    const glow=c.createRadialGradient(sunX,sunY,sunR*.2,sunX,sunY,sunR*4);
+    const sunshine=(season===2?.27:season===3?.65:1)*(.22+years*.035);
+    glow.addColorStop(0,rgba([244,227,179],sunshine));glow.addColorStop(1,'rgba(244,227,179,0)');ellipse(c,sunX,sunY,sunR*4,sunR*4,glow);
+    ellipse(c,sunX,sunY,sunR,sunR,rgba([242,229,189],sunshine));
+  }
   // Broad washes read as overcast banks, rather than a row of cartoon clouds.
   const cloudCount=Math.max(3,Math.ceil(w/(cell*11)));
   for(let i=0;i<cloudCount;i++){
@@ -191,6 +200,7 @@ function paintLandscape(c,w,h,cell,horizon,years,season,seed,skyColors,snow=null
   const haze=gradient(c,0,horizon-cell*3,0,cell*3,'rgba(200,204,182,0)',rgba(p.skyBottom,.35));c.fillStyle=haze;c.fillRect(0,horizon-cell*3,w,cell*3);
   skyline(c,w,horizon,cell,seed,1,p.mid,p.snow);
   skyline(c,w,horizon,cell,seed,2,p.near,p.snow);
+  if(skyColors?.cycle) brokenLine(c,w*.665,horizon-cell*.16,cell*8.15,.84);
   if(season===1&&p.green>0){
     const warmth=gradient(c,0,horizon-cell*3,0,cell*3,'rgba(239,196,124,0)',rgba([239,196,124],p.green*.13));
     c.fillStyle=warmth;c.fillRect(0,horizon-cell*3,w,cell*3);
@@ -354,6 +364,7 @@ export function drawSurface(c,rect,cellPx,opts={}){
   const raster=opts.landscape;
   const scene=cachedScene(raster?.width??w,raster?.height??h,raster?.cell??cell,raster?.horizon??horizon,years,season,seed,skyColors,snow);
   if(scene)c.drawImage(scene,0,0,w,h);else paintLandscape(c,w,h,cell,horizon,years,season,seed,skyColors,snow);
+  if(opts.skyLight)paintSkyLight(c,w,horizon,cell,opts.skyLight,years,kind,seed);
   weather(c,w,h,cell,horizon,years,kind,t,seed);
   seasonalMotion(c,w,horizon,cell,years,season,t,seed,snowfall);
   if((rect.showHotspots===true||opts.showHotspots===true)&&Array.isArray(opts.hotspots))hotspots(c,{...rect,w},cell,horizon,opts.hotspots);
@@ -523,5 +534,52 @@ export function drawSurfaceStructure(c,type,x,y,cellPx,opts={}){
     poly(c,[.49,0,.55,-.10,.70,-.06,.75,0],P.rockLight,P.ink,.02);
   }
   if(opts.selected)line(c,[-.62,.025,.62,.025],P.amber,.045);
+  c.restore();
+}
+
+function paintSkyLight(c, w, horizon, cell, sky, years, weather, seed) {
+  const { phase, dusk, dark } = sky;
+  const clear = weather === 'clear' ? 1 : weather === 'dustStorm' ? .05 : .43;
+  const clampOpacity = v => Math.max(0, Math.min(1, v));
+  c.save();
+  c.beginPath(); c.rect(0, 0, w, horizon); c.clip();
+  if (dusk > .01) {
+    const lowSun = c.createLinearGradient(0, 0, 0, horizon);
+    lowSun.addColorStop(0, '#4b314a07');
+    lowSun.addColorStop(.4, '#fa9856a6');
+    lowSun.addColorStop(.72, '#c858333d');
+    lowSun.addColorStop(1, '#ab553222');
+    c.fillStyle=lowSun;c.globalAlpha=clampOpacity(dusk*(.42+.58*clear));
+    c.fillRect(0, 0, w, horizon);
+  }
+  if (dark > .01) {
+    const night=c.createLinearGradient(0, 0, 0, horizon);
+    night.addColorStop(0, '#061423ef');
+    night.addColorStop(.60, '#11253ad9');
+    night.addColorStop(1, '#0f1b28ca');
+    c.globalAlpha=dark;c.fillStyle=night;c.fillRect(0,0,w,horizon);
+    c.globalAlpha=clampOpacity(dark * clear * Math.min(.95,.12+years*.45));
+    c.fillStyle='#ffedbe';
+    for (let i=0;i<60;i++) {
+      const x=w*hash(seed+187,i),y=horizon*(.06+.35*hash(seed+367,i));
+      const d=Math.max(.65,cell*(.035+.053*hash(seed+i,53)));
+      c.fillRect(x,y,d,d);
+    }
+  }
+  if (phase > -.12 && phase < 1.12 && dark < .96) {
+    const rise=Math.sin(Math.PI*clamp(phase));
+    const radius=cell*(.9+.2*dusk);
+    const x=w*(.615-.25*clamp(phase));
+    const y=horizon*(.34-.18*rise);
+    const light=c.createRadialGradient(x,y,0,x,y,6*radius);
+    light.addColorStop(0,'#ffe7aacc');light.addColorStop(.25,'#ffc47159');light.addColorStop(1,'#ff994a00');
+    c.globalAlpha=clampOpacity(clear*(1-dark)*(.3+dusk*.7));
+    c.fillStyle=light;c.fillRect(x-6*radius,0,12*radius,horizon);
+    c.globalAlpha=clampOpacity(clear*(1-dark)*(.55+.16*dusk+.10*years));
+    const sun=c.createLinearGradient(0,y-radius,0,y+radius);
+    sun.addColorStop(0,'#fff6d8');sun.addColorStop(.7,'#ffe6ad');sun.addColorStop(1,'#ffcf8477');
+    ellipse(c,x,y,radius,radius,sun);
+    c.fillStyle='#d3956660';c.fillRect(x-radius*1.75,y+radius*.38,radius*3,radius*.14);
+  }
   c.restore();
 }

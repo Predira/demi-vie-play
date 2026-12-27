@@ -1,13 +1,14 @@
 import { CULTIVATION, POWER, TIME, WATER, WORK, WORLD, AFFLICTIONS } from '../data/balance.js';
+import { batchInputs, filterCapacity, mealIngredient, roomYieldFactor, productionCadence } from './roomRates.js';
+import { outputResource, productionObserver, recordProduction } from './productionLog.js';
 import { GUANO_RULES } from '../data/poi/rules.js';
 import { PEOPLE } from '../data/people.js';
-import { foodInputsPerDay, productionScale, roomDefinition, roomJobCount } from '../data/rooms.js';
+import { productionScale, roomDefinition, roomJobCount } from '../data/rooms.js';
 import { rockTemperature } from './heat.js';
 import { excavationOccupants, insideExcavation } from './networks.js';
 import { excavationReachable } from './nav.js';
 import { addToStock, createStock, hasResources, spendResources, spendableAmount } from './resources.js';
 import * as waterSystem from './water.js';
-import { researchEffect } from './research.js';
 import { lawMultiplier } from './laws.js';
 import { isResearched } from './research.js';
 import { infirmaryHealerPresent, infectionWorkFactor } from './afflictions.js';
@@ -103,6 +104,7 @@ export function completeFitting(sim, job) {
     || (excavation.roomType && excavation.roomType !== job.roomType)) return null;
   if (excavation.roomType === job.roomType && excavation.state === 'fitted') return excavation;
   excavation.roomType = job.roomType;
+  delete excavation.plan;
   excavation.state = 'fitted';
   excavation.production = { workMinutes: 0, produced: 0, status: 'idle' };
   if (definition.bedsPerSixMeters) excavation.beds = Math.floor(excavation.w / definition.minW) * definition.bedsPerSixMeters;
@@ -149,9 +151,13 @@ function produceRatio(sim, excavation, definition) {
   return Math.min(1, weighted / roomJobCount(definition, excavation));
 }
 
+function hasRoomResource(stock, resource, amount) {
+  return (stock.resources[resource] ?? 0) + 1e-9 >= amount;
+}
+
 function takeRoomResource(stock, resource, amount) {
   if (amount <= 0) return true;
-  if ((stock.resources[resource] ?? 0) + 1e-9 < amount) return false;
+  if (!hasRoomResource(stock, resource, amount)) return false;
   stock.resources[resource] -= amount;
   if (stock.resources[resource] <= 0) delete stock.resources[resource];
   return true;
@@ -169,8 +175,9 @@ function runProduction(sim, excavation, definition, perDay, produce) {
     production.status = 'noWorkers';
     return false;
   }
+  const cadence = productionCadence(sim, excavation);
   production.workMinutes = Math.min(CULTIVATION.PRODUCTION_INTERVAL,
-    (production.workMinutes ?? 0) + ratio * lawMultiplier(sim, 'workFactor', 1));
+    (production.workMinutes ?? 0) + ratio * lawMultiplier(sim, 'workFactor', 1) * cadence);
   if (production.workMinutes + 1e-9 < CULTIVATION.PRODUCTION_INTERVAL) {
     production.status = 'working';
     return false;
@@ -191,12 +198,11 @@ function runProduction(sim, excavation, definition, perDay, produce) {
 function updateFoodProduction(sim, excavation, definition) {
   const stock = roomStock(sim, excavation);
   if (!stock) return;
-  const yieldFactor = excavation.roomType === 'hydroponics' ? researchEffect(sim, 'hydroponicsFactor', 1) : 1;
+  const yieldFactor = roomYieldFactor(sim, excavation);
   // Une culture large rend par tranche de sa taille minimale, et boit autant.
   const scale = productionScale(definition, excavation);
   runProduction(sim, excavation, definition, definition.foodPerDay * yieldFactor * scale, (amount) => {
-    const inputs = Object.entries(foodInputsPerDay(definition, excavation))
-      .map(([resource, perDay]) => [resource, perDay * CULTIVATION.PRODUCTION_INTERVAL / TIME.TICKS_PER_DAY]);
+    const inputs = Object.entries(batchInputs(sim, excavation));
     // Vérifier la recette entière avant de prélever évite de perdre le support
     // quand l'eau manque, ou l'eau quand les animaux ne sont pas nourris.
     if (inputs.some(([resource, needed]) => (stock.resources[resource] ?? 0) + 1e-9 < needed)) return false;
@@ -222,7 +228,7 @@ function mealNutrition(sim, excludedStockId) {
 function updateMealProduction(sim, excavation, definition) {
   const stock = roomStock(sim, excavation);
   if (!stock) return;
-  const inputResource = excavation.roomType === 'kitchen' ? 'food' : 'meals';
+  const inputResource = mealIngredient(excavation.roomType);
   const nutritionBonus = excavation.roomType === 'canteen'
     ? Math.max(stock.nutritionBonus ?? 0, mealNutrition(sim, stock.id)) : definition.nutritionBonus;
   runProduction(sim, excavation, definition, definition.mealsPerDay, (amount) => {
@@ -243,13 +249,14 @@ function updateWaterProduction(sim, excavation, definition) {
   }
   const stock = roomStock(sim, excavation);
   if (!stock) return;
-  const yieldFactor = excavation.roomType === 'recycler' ? researchEffect(sim, 'recyclerFactor', 1)
-    : excavation.roomType === 'decon' ? researchEffect(sim, 'deconFactor', 1) : 1;
+  const yieldFactor = roomYieldFactor(sim, excavation);
   runProduction(sim, excavation, definition, definition.waterPerDay * yieldFactor, (amount) => {
-    const filterCapacity = WATER.FILTER_UNITS_PER_FILTER * researchEffect(sim, 'filterFactor', 1);
-    const filtersNeeded = excavation.roomType === 'filterPlant' ? amount / filterCapacity : 0;
+    const filtersNeeded = excavation.roomType === 'filterPlant' ? amount / filterCapacity(sim) : 0;
+    // A failed batch is retried every tick. Check both inputs before taking
+    // either or a nearly spent filter can drain the entire dirty water supply.
+    if (filtersNeeded > 0 && !hasRoomResource(stock, 'filters', filtersNeeded)) return false;
     if (definition.inputResource && !takeRoomResource(stock, definition.inputResource, amount)) return false;
-    if (!takeRoomResource(stock, 'filters', filtersNeeded)) return false;
+    takeRoomResource(stock, 'filters', filtersNeeded);
     addToStock(stock, definition.outputResource, amount);
     return true;
   });
@@ -352,14 +359,17 @@ function updateInfirmaryStatus(sim, excavation, definition) {
 
 export function updateRooms(sim) {
   updateFoodSpoilage(sim);
+  const observer = productionObserver(sim);
   for (const excavation of sim.excavations) {
     if (!excavation.roomType || (excavation.state !== 'fitted' && excavation.state !== 'dug')) continue;
     const definition = roomDefinition(excavation.roomType);
     if (!definition) continue;
+    const before = observer ? excavation.production?.produced ?? 0 : 0;
     if (definition.greyWaterPerPersonDay) updateWashroom(sim, excavation, definition);
     if (definition.foodPerDay) updateFoodProduction(sim, excavation, definition);
     else if (definition.mealsPerDay) updateMealProduction(sim, excavation, definition);
     else if (definition.waterPerDay && definition.outputResource) updateWaterProduction(sim, excavation, definition);
     if (excavation.roomType === 'infirmary') updateInfirmaryStatus(sim, excavation, definition);
+    if (observer && outputResource(definition)) recordProduction(observer, sim.tick, excavation, before);
   }
 }

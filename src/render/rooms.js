@@ -1,3 +1,5 @@
+import { drawCommission } from './works.js';
+import { paintPassage, passageCrossing, paintJunction } from './passages.js';
 import { ROOM_DEFS } from '../data/rooms.js';
 import { drawRoomProps, ROOM_TYPES, drawDoor as drawArtDoor, drawLadder as drawArtLadder } from '../../art/props.js';
 import { drawBackWall } from '../../art/walls.js';
@@ -341,6 +343,15 @@ function drawInterior(ctx, game, view, excavation, box) {
       drawRoomProps(ctx, artType, { x: box.left, y: box.top, w: box.width, h: box.height }, box.cell,
         { ...options, backWall: !flooded, rasterCell: view.rasterCell, widthCells: excavation.w, heightCells: excavation.h });
     }
+    if (power.lit && !flooded && excavation.kind === 'room') {
+      const roomTone = ctx.createLinearGradient(0, box.top, 0, box.bottom);
+      roomTone.addColorStop(0, '#301a0a30');
+      roomTone.addColorStop(.24, '#ffb24c22');
+      roomTone.addColorStop(.75, '#ffbd5b10');
+      roomTone.addColorStop(1, '#37240f30');
+      ctx.fillStyle = roomTone;
+      ctx.fillRect(box.left, box.top, box.width, box.height);
+    }
     drawPowerStatus(ctx, box, excavation, time, options.reserveArt, power);
   } else {
     // An empty excavation has rough rock and real shoring, never a free table,
@@ -357,6 +368,7 @@ function drawInterior(ctx, game, view, excavation, box) {
       ctx.fillStyle = wall;
       ctx.fillRect(0, 0, excavation.w, excavation.h);
     } else drawBackWall(ctx, '', excavation.w, excavation.h);
+    paintPassage(ctx, excavation, box.cell, flooded);
     ctx.restore();
   }
   ctx.restore();
@@ -572,9 +584,27 @@ function drawLadder(ctx, game, view, excavation, box) {
   }
   if (bottom <= box.top) return;
   const x = (box.left + box.right) / 2;
-  const half = Math.min(box.width * 0.25, box.cell * 0.25);
+
   if (excavation.roomType === 'elevator' && excavation.state === 'fitted') return;
   drawArtLadder(ctx, x, box.top, bottom - box.top, box.cell, { metal: excavation.lining === 'steelArch' });
+  if (!excavation.initial) return;
+  // The old hatch shaft has an exposed service conduit and brass brackets.
+  // Keep the rungs and the centre of the passage clear for climbers.
+  const c = box.cell;
+  ctx.save();
+  ctx.fillStyle = '#b88656';
+  ctx.fillRect(x - c * .43, box.top, c * .078, bottom - box.top);
+  ctx.fillStyle = '#6d7978';
+  ctx.fillRect(x + c * .36, box.top, c * .06, bottom - box.top);
+  for (let y = box.top + c * .75; y < bottom - c * .4; y += c * 2.5) {
+    ctx.fillStyle = '#362f2b';
+    ctx.fillRect(x - c * .55, y, c * .35, c * .25);
+    ctx.fillRect(x + c * .21, y, c * .37, c * .25);
+    ctx.fillStyle = '#dbc496';
+    ctx.fillRect(x - c * .51, y, c * .28, c * .095);
+    ctx.fillRect(x + c * .24, y, c * .30, c * .095);
+  }
+  ctx.restore();
 }
 
 // Rock walls, shoring, coatings and ladder rungs do not animate. Rasterize them
@@ -595,6 +625,37 @@ export function clearRoomStructureCache() {
 function bareInterior(excavation) {
   return excavation.state === 'dug' && !(excavation.initial && roomTypeFor(excavation));
 }
+// A cut through the floor slab exposes its thickness. The double rim,
+ // recessed panel joints and screw heads stay below occupants' feet.
+function drawServiceRim(ctx, box, room) {
+  if (room.kind !== 'room' || room.shape === 'round'
+    || (!room.initial && room.state !== 'fitted')) return;
+  ctx.save();
+  const c = box.cell;
+  const x = box.left - c * .09, y = box.bottom + .02*c, w = box.width + .18*c;
+  ctx.fillStyle = '#151b1c';ctx.fillRect(x,y,w,.25*c);
+  ctx.fillStyle = '#70634e';ctx.fillRect(x,y,w,.14*c);
+  ctx.fillStyle = '#c8ae7e';ctx.fillRect(x,y,w,.04*c);
+  for (let i = 0; i <= room.w; i++) {
+    const dx = box.left + i*c;
+    ctx.fillStyle = '#292d30';ctx.fillRect(dx-.06*c,y,.13*c,.2*c);
+    ctx.fillStyle = '#e0cf97';ctx.fillRect(dx-.025*c,y+.058*c,.05*c,.05*c);
+  }
+  for (const sign of [-1,1]) {
+    const sx = sign === -1 ? box.left : box.right;
+    const a = box.top+(room.shape === 'vault' ? box.height*.35 : 0);
+    ctx.fillStyle = '#393737';
+    ctx.fillRect(sx - .095*c,a,.19*c,box.bottom-a);
+    ctx.fillStyle = '#8f8569';
+    ctx.fillRect(sx-.04*c,a,.08*c,box.bottom-a);
+    for(let i = box.bottom-.4*c; i > a; i -= 1.4*c) {
+      ctx.fillStyle='#35312a';ctx.fillRect(sx-.145*c,i,.29*c,.2*c);
+      ctx.fillStyle='#cec19d';ctx.fillRect(sx-.105*c,i,.21*c,.05*c);
+    }
+  }
+  ctx.restore();
+}
+
 function paintStructure(ctx, game, view, excavation, box, damp) {
   if (bareInterior(excavation)) drawInterior(ctx, game, view, excavation, box);
   if (damp) {
@@ -604,6 +665,7 @@ function paintStructure(ctx, game, view, excavation, box, damp) {
     ctx.restore();
   }
   drawShell(ctx, box, excavation);
+  drawServiceRim(ctx, box, excavation);
   drawCoating(ctx, box, excavation);
   drawLining(ctx, box, excavation);
   drawSupports(ctx, box, excavation);
@@ -670,6 +732,7 @@ function drawDoors(ctx, game, view) {
 
 export function drawRooms(ctx, game, view) {
   ctx.save();
+  const shafts = [];
   for (const excavation of game.sim.excavations ?? []) {
     if (excavation.state === 'collapsed') continue;
     const box = boxFor(excavation, view);
@@ -679,6 +742,14 @@ export function drawRooms(ctx, game, view) {
     if ((excavation.state === 'dug' || excavation.state === 'fitted') && !bareInterior(excavation)) drawInterior(ctx, game, view, excavation, box);
     if (excavation.state !== 'planned') {
       drawStructure(ctx, game, view, excavation, box);
+      if (excavation.kind === 'shaft') shafts.push(excavation);
+      if (excavation.kind === 'gallery') {
+        for (const shaft of shafts) {
+          const crossing = passageCrossing(shaft, excavation);
+          if (crossing) paintJunction(ctx, view, crossing);
+        }
+      }
+      if (game.sim.m6?.works) drawCommission(ctx, box, game.sim, excavation);
     }
   }
   drawDoors(ctx, game, view);

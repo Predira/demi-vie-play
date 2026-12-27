@@ -1,4 +1,5 @@
 import { INDUSTRY, TIME, WATER } from '../data/balance.js';
+import { workBonus } from './works.js';
 import { recipeDefinition } from '../data/recipes.js';
 import { roomDefinition } from '../data/rooms.js';
 import { requestRoomResources } from './jobs.js';
@@ -104,7 +105,8 @@ function updateWorkshop(sim, excavation) {
     production.status = 'noWorkers';
     return;
   }
-  production.workMinutes += workers * researchEffect(sim, 'workFactor', 1) * lawMultiplier(sim, 'workFactor', 1);
+  production.workMinutes += workers * researchEffect(sim, 'workFactor', 1) * lawMultiplier(sim, 'workFactor', 1)
+    * (1 + workBonus(sim, excavation));
   production.status = 'working';
   if (production.workMinutes + 1e-9 < recipe.workMinutes) return;
   if (!spendResources(sim, recipe.inputs, stock)) {
