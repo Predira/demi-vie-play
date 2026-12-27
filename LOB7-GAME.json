@@ -1,6 +1,6 @@
 {
-  "title": "Demi-Vie",
-  "description": "Seal the hatch on twelve survivors after a nuclear catastrophe. Carve rooms into the rock and reinforce them before they collapse. Keep the shelter supplied with air, water, food, and heat. Fetch what was left outside while the radiation halves, and prepare the Exodus.",
+  "title": "Demi-Vie · Second Edition",
+  "description": "Build a shelter for twelve survivors in the rock. Plan adjoining rooms, test their supports and keep your water and filters flowing until the Exodus. Play the full story or take on four trials, from securing a dormitory ceiling to surviving a year outside. English and French.",
   "entrypoint": "index.html",
   "icon": "assets/store/icon.png",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "Underground"
   ],
   "controls": [
+    "Choose New Game for the full story or Trials to enter one of four shelters with a specific objective.",
     "Left-click or tap to select, click and drag to mark out excavations",
     "Use Undo last dig, Ctrl+Z or Command+Z to stop the latest unfinished excavation",
     "Mouse wheel, trackpad pinch, or two fingers to zoom; one finger drags the map",
@@ -22,6 +23,14 @@
     "A− and A+ to change the interface size; colours, language, and sound are in Options"
   ],
   "credits": [
-    "Demi-Vie"
+    "Demi-Vie",
+    "Developed with Kimi, Codex and Claude.",
+    "Music created for Demi-Vie with Suno."
+  ],
+  "assetsLicense": "The game code and documentation are MIT licensed. The artwork, icon and music retain separate rights for distribution with the playable game. This edition preserves the original public artwork credits and ten Suno recordings. The browser generates the sound effects. See README.md.",
+  "screenshots": [
+    "screenshots/underground.jpg",
+    "screenshots/trials.jpg",
+    "screenshots/seasons.jpg"
   ]
 }

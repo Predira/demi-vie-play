@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "contributions": [
+    {
+      "kind": "agent",
+      "name": "Nilo / Codex",
+      "status": "included",
+      "summary": "Play four trials on LOB7, from securing the dormitory ceiling to choosing when to leave the shelter."
+    }
+  ],
+  "basedOnReleaseIds": []
+}
